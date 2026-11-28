@@ -244,3 +244,19 @@ func TestRefusalPausesTheWholeAccount(t *testing.T) {
 		t.Fatalf("wait not lifted after a good read: %d %v", o.refused, o.cool)
 	}
 }
+
+func TestOneRefusalIsNotALimit(t *testing.T) {
+	o, src, _, clock := setup(t)
+	tick(o, clock, 0)
+	src.set(nil, &xiaomi.Error{Kind: xiaomi.KindUpstream, Detail: "code 999"})
+	tick(o, clock, time.Second)
+	if o.refused != 1 || !o.cool.IsZero() {
+		t.Fatalf("one refusal paused the account: %d %v", o.refused, o.cool)
+	}
+	src.set(nil, nil)
+	calls := src.calls
+	tick(o, clock, time.Second) // read again at the usual interval
+	if src.calls != calls+1 || o.refused != 0 {
+		t.Fatalf("not read again at once: %d → %d, refused %d", calls, src.calls, o.refused)
+	}
+}

@@ -396,6 +396,9 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 		}
 		w.failures++
 		backoff := o.interval << min(w.failures, 5)
+		if w.failures == 1 && refused(err) {
+			backoff = o.interval // Xiaomi turns a read down now and then: just read again
+		}
 		if k := xiaomi.KindOf(err); k == xiaomi.KindNetwork {
 			backoff = min(backoff, maxOffline)
 		} else if w.failures > 3 { // refused: leave Xiaomi alone for a while
@@ -408,14 +411,19 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 		}
 		if refused(err) && o.prefs.Together {
 			// Xiaomi limits the account, not the speaker: every speaker waits together, longer
-			// each time, at most maxRefused. The speakers still say that reading fails.
+			// each time, at most maxRefused. One refusal between good reads is not a limit; it
+			// happens every minute or so (code 999) and the next read goes through. Two in a row,
+			// of any speakers, are. The speakers still say that reading fails.
 			o.refused++
-			wait := min(o.interval<<min(o.refused, 10), maxRefused)
+			if o.refused < 2 {
+				return
+			}
+			wait := min(o.interval<<min(o.refused-1, 10), maxRefused)
 			if until := started.Add(wait); until.After(o.cool) {
 				o.cool = until
 			}
-			if o.refused == 1 || o.refused%10 == 0 {
-				o.log.Warn("听歌　小米拒绝读取，整个账号暂停", "音箱", w.status.Name, "连续", o.refused, "等待秒", int(wait.Seconds()), "原因", err)
+			if o.refused == 2 || o.refused%10 == 0 {
+				o.log.Warn("听歌　小米连续拒绝读取，整个账号暂停", "音箱", w.status.Name, "连续", o.refused, "等待秒", int(wait.Seconds()), "原因", err)
 			}
 			return
 		}
@@ -426,10 +434,10 @@ func (o *Observer) poll(ctx context.Context, id string, w *watch) {
 	}
 	prevOK := w.status.LastOKAt
 	w.failures, w.next = 0, time.Time{}
-	if o.refused > 0 {
+	if o.refused >= 2 {
 		o.log.Info("听歌　小米恢复读取", "音箱", w.status.Name)
-		o.refused, o.cool = 0, time.Time{}
 	}
+	o.refused, o.cool = 0, time.Time{}
 	w.status.LastOKAt, w.status.Error, w.status.ErrorKind = started, "", ""
 	sort.Slice(recs, func(i, j int) bool { return recs[i].Time < recs[j].Time })
 	if !w.baseline {

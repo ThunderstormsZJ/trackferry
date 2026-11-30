@@ -258,6 +258,8 @@ export interface ScanReport {
   source?: 'feiniu' | 'files';
   total?: number;
   skipped?: number;
+  skipped_by?: Record<string, number>;
+  skipped_some?: Record<string, string[]>;
   roots: RootReport[];
 }
 

@@ -55,6 +55,8 @@ type Track struct {
 	Resume func(ctx context.Context, at time.Duration) (Track, time.Duration, error)
 	// Seekable: its format can be started in the middle.
 	Seekable bool
+	// MP3: a lossless song that reaches the speaker converted to 320k MP3.
+	MP3 bool
 }
 
 // Request is one takeover.

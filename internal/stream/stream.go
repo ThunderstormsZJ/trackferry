@@ -164,8 +164,9 @@ type Server struct {
 	// MP3 converts lossless songs for speakers that ask for it, and keeps what it converted.
 	// Without ffmpeg (MP3.FFmpeg ""), only 飞牛音乐's songs convert, by Transcode.
 	MP3 *MP3
-	// Transcode has 飞牛音乐 convert one of its songs (a RemotePrefix name) to MP3, written to w.
-	Transcode func(ctx context.Context, rel string, w io.Writer) error
+	// Transcode has 飞牛音乐 convert one of its songs (a RemotePrefix name) to MP3 at kbps,
+	// written to w.
+	Transcode func(ctx context.Context, rel string, kbps int, w io.Writer) error
 
 	mu      sync.Mutex
 	items   map[string]*item

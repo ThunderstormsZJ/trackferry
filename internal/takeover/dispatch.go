@@ -195,6 +195,7 @@ func (d *Dispatcher) begin(ctx context.Context, dev string) (context.Context, fu
 func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Track, bool, error) {
 	var h *stream.Handle
 	var err error
+	converted := false
 	length := time.Duration(rt.DurationMS) * time.Millisecond
 	switch {
 	case rt.Match() != nil:
@@ -205,6 +206,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 			cancel()
 			switch {
 			case err == nil:
+				converted = true
 				took := time.Since(start)
 				if took > time.Second {
 					d.Log.Info("转码　无损转成 MP3", "歌", rt.Label(), "用时ms", took.Milliseconds())
@@ -244,7 +246,7 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 	// No Duration: a song the user paused must not be cut off by the clock. Its end is the
 	// speaker asking for the first byte again.
 	return Track{URL: h.URL, Label: h.Label, Fetched: h.Fetched(), Restarted: h.Restarted(),
-		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable()}, true, nil
+		Length: length, Lost: h.Lost, Resume: Resumer(h, tr), Seekable: h.Seekable(), MP3: converted}, true, nil
 }
 
 // mp3Wait is the longest a speaker waits for a conversion before it gets the original file.

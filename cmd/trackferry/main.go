@@ -334,14 +334,14 @@ func serve() error {
 		}
 		return func(ctx context.Context, rng string) (*http.Response, error) { return fn.Open(ctx, t.GUID, rng) }, "." + ext
 	}
-	streams.Transcode = func(ctx context.Context, rel string, w io.Writer) error {
+	streams.Transcode = func(ctx context.Context, rel string, kbps int, w io.Writer) error {
 		t, ok := lib.ByPath(rel)
 		if !ok || !fn.Ready() {
 			return errors.New("飞牛音乐里没有这首歌，或者没连上")
 		}
-		short, err := fn.MP3(ctx, t.GUID, 320, t.SampleRate, w)
+		short, err := fn.MP3(ctx, t.GUID, kbps, t.SampleRate, w)
 		if err == nil && short > 0 {
-			log.Info("转码　飞牛转成 MP3，飞牛不给最后一段，结尾短一点", "歌", t.Title, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
+			log.Info("转码　飞牛转成 MP3，飞牛不给最后一段，结尾短一点", "歌", t.Title, "码率", kbps, "短了秒", fmt.Sprintf("%.1f", short.Seconds()))
 		}
 		return err
 	}

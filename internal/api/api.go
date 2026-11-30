@@ -749,7 +749,7 @@ func (s *Server) deviceView(d store.Device) deviceView {
 	if notes == nil {
 		notes = []xiaomi.Note{}
 	}
-	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.MP3 != nil, notes}
+	return deviceView{d, s.takeoverAllowed(d), xiaomi.CanWake(d.Hardware, d.MiotDID), xiaomi.CanHush(d.Hardware, d.MiotDID), s.Stream != nil && s.Stream.FFmpeg(), notes}
 }
 
 func (s *Server) takeoverAllowed(d store.Device) bool {

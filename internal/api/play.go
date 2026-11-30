@@ -368,7 +368,7 @@ func (s *Server) deviceMP3(w http.ResponseWriter, r *http.Request, on bool) {
 		writeError(w, http.StatusNotFound, "no_device", "没有这台音箱")
 		return
 	}
-	if on && (s.Stream == nil || s.Stream.MP3 == nil) {
+	if on && (s.Stream == nil || !s.Stream.FFmpeg()) {
 		writeError(w, http.StatusConflict, "no_ffmpeg", "没找到 ffmpeg：换用带 ffmpeg 的镜像（madrays/trackferry:ffmpeg），或者放这首歌的在线 MP3 版本")
 		return
 	}

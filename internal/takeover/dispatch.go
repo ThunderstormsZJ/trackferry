@@ -223,7 +223,11 @@ func (d *Dispatcher) TrackOf(dev string, rt *routing.Route, tr *live.Trace) (Tra
 		}
 		if h != nil && h.Lossless() && d.Store != nil {
 			if dv, e := d.Store.Device(context.Background(), dev); e == nil && xiaomi.NoFLAC(dv.Hardware) {
-				rt.Because("格式", "这个型号放不了无损原文件，这首又没能转成 MP3：换在线 MP3 版本，或用带 ffmpeg 的镜像")
+				if dv.MP3Off {
+					rt.Because("格式", "这个型号据说放不了无损原文件，你关了“无损转 MP3”：不出声就在音箱页打开它")
+				} else {
+					rt.Because("格式", "这个型号放不了无损原文件，这首又没能转成 MP3：换在线 MP3 版本，或用带 ffmpeg 的镜像")
+				}
 			}
 		}
 	case rt.Found() != nil:

@@ -400,7 +400,7 @@ func serve() error {
 		// them. What cannot be converted (no ffmpeg, not 飞牛's) is played as it is.
 		MP3: func(id string) bool {
 			d, err := st.Device(context.Background(), id)
-			return err == nil && (d.MP3 || xiaomi.NoFLAC(d.Hardware))
+			return err == nil && xiaomi.WantsMP3(d.Hardware, d.MP3, d.MP3Off)
 		},
 		Allowed: func(id string) bool {
 			name := speakerName(id)

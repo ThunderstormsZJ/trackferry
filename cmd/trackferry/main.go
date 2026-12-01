@@ -26,6 +26,7 @@ import (
 	"trackferry/internal/tv"
 	"unicode/utf8"
 
+	"trackferry/internal/aimode"
 	"trackferry/internal/api"
 	"trackferry/internal/auth"
 	"trackferry/internal/cache"
@@ -458,8 +459,16 @@ func serve() error {
 		}
 		engine.Hear(id, takeover.Heard{Stop: intent.Silences(r.Query), Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)})
 	}
-	go obs.Run(ctx)
-
+	voiceAI, err := aimode.New(filepath.Join(private, "ai-mode.json"), xm, streams, st.Device)
+	if err != nil {
+		log.Warn("AI 问答　私有配置无法读取")
+	} else {
+		voiceAI.Idle = engine.WhileIdle
+		voiceAI.InterruptVoice = engine.InterruptVoice
+		engine.BeforeStart = voiceAI.Stop
+		obs.OnDialogue = voiceAI.Accept
+		obs.DialogueListening = voiceAI.Listening
+	}
 	checker := update.New(repo, version, cfg.UpdateCheck, log)
 	if err := checker.LoadProxy(filepath.Join(private, "update_proxy")); err != nil {
 		log.Warn("更新　保存的代理地址不能用", "原因", "格式不对或读不出来")
@@ -488,7 +497,7 @@ func serve() error {
 	go atHome.Run(ctx)
 	tvEndpoint := listenTV(cfg.TVListen, private, st, log)
 	options := api.Options{
-		Config: cfg, Store: st, Token: token, SetupCodePath: setupCodePath,
+		Config: cfg, Store: st, Token: token, SetupCodePath: setupCodePath, AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
 		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Router: router, Feiniu: fn, Netease: netease, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, SetupLog: showCode,
 	}
@@ -533,6 +542,13 @@ func serve() error {
 			}}
 		go options.Cast.Run(ctx)
 	}
+	if voiceAI != nil {
+		voiceAI.EnableMusic(&aimode.MusicTools{
+			Store: st, Router: router, Dispatcher: dispatcher, Remote: options.Remote,
+			Cast: options.Cast, Streams: streams, TV: options.TV != nil,
+		})
+	}
+	go obs.Run(ctx)
 	srv := api.New(options)
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,

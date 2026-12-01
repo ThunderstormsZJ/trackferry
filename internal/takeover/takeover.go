@@ -144,6 +144,8 @@ type Engine struct {
 	Style func(deviceID string) string
 	// Floor is the least volume of a speaker, which 0 leads to; optional.
 	Floor func(deviceID string) int
+	// BeforeStart cancels pending announcements when music claims the speaker.
+	BeforeStart func(deviceID string)
 
 	mu      sync.Mutex
 	devs    map[string]*device
@@ -194,6 +196,9 @@ func (e *Engine) Start(ctx context.Context, req Request) (store.TakeoverRun, err
 		StartedMS: e.now().UnixMilli(), UpstreamMS: req.UpstreamMS, Steps: []store.Step{}, Song: req.Song}
 	if err := e.st.StartRun(ctx, &run); err != nil {
 		return run, err
+	}
+	if e.BeforeStart != nil {
+		e.BeforeStart(req.DeviceID)
 	}
 	e.mu.Lock()
 	if d.cancel != nil {

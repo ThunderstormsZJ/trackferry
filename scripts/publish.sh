@@ -160,6 +160,7 @@ if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name'
   missing=0
   for f in "${assets[@]}"; do grep -qx "$(basename "$f")" <<< "$have" || missing=1; done
   if [ $missing = 1 ]; then gh release upload "$tag" -R "$repo" --clobber "${assets[@]}"; else echo "Release 已存在"; fi
+  scripts/release-body.sh "$v" | gh release edit "$tag" -R "$repo" --notes-file - >/dev/null # the guide follows the script
 else
-  scripts/release-notes.sh "$v" | gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file - "${assets[@]}"
+  scripts/release-body.sh "$v" | gh release create "$tag" -R "$repo" --verify-tag --title "TrackFerry $v" --notes-file - "${assets[@]}"
 fi

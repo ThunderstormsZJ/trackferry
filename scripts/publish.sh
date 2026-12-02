@@ -57,8 +57,33 @@ tv() {
     cp "$f" "dist/trackferry-tv-$v-android-$abi.apk"
   done
 }
+# The phone app, one ABI (arm64 covers essentially every phone in use), signed with its own key.
+app() {
+  [ -f .private/trackferry-app.properties ] || { echo "缺少 .private/trackferry-app.properties，安卓应用无法签名" >&2; exit 1; }
+  [ -f android-app/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-app/local.properties" >&2; exit 1; }
+  (cd android-app && ./gradlew --no-daemon -q clean assembleRelease)
+  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-app/local.properties)}"
+  signer="$(ls -d "$sdk"/build-tools/*/ | sort -V | tail -1)apksigner"
+  f="android-app/app/build/outputs/apk/release/app-release.apk"
+  "$signer" verify "$f" >/dev/null || { echo "$f 没有签名" >&2; exit 1; }
+  "$signer" verify --print-certs "$f" | grep -q "CN=TrackFerry" || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
+  cp "$f" "dist/trackferry-app-$v-arm64.apk"
+}
+
+# The fnOS package. Unsigned on purpose: fnpack needs a certificate issued by fnOS to sign,
+# and sideloading works without one.
+fpk() {
+  command -v fnpack >/dev/null 2>&1 || { echo "找不到 fnpack，先装上再发版" >&2; exit 1; }
+  PATH="$PWD/fnos-app:$PATH" bash fnos-app/build.sh --nosign
+  cp fnos-app/trackferry.fpk "dist/trackferry-$v-fnos.fpk"
+}
+
 step 电视应用
 tv
+step 安卓应用
+app
+step 飞牛应用包
+fpk
 if [ "${1:-}" = --build ]; then bx -t "$image:$v"; DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg"; exit; fi
 
 step 镜像
@@ -100,6 +125,14 @@ for arch in amd64 arm64 arm; do
   go run ./scripts/sign "$v" "$arch" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
+# The fnOS package: a plain download too.
+f="dist/trackferry-$v-fnos.fpk"
+go run ./scripts/sign "$v" "fnos/any" "$f" > "$f.sig"
+assets+=("$f" "$f.sig")
+# The phone app: a plain download, nothing fetches it automatically.
+f="dist/trackferry-app-$v-arm64.apk"
+go run ./scripts/sign "$v" "android/arm64" "$f" > "$f.sig"
+assets+=("$f" "$f.sig")
 # The television apps: the server fetches these and checks the signature (internal/update/tv.go).
 for abi in armeabi-v7a arm64-v8a; do
   f="dist/trackferry-tv-$v-android-$abi.apk"

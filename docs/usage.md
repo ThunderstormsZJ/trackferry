@@ -180,6 +180,10 @@
 | 装法 | 一个菜单项 | 装一次 APK |
 
 它第一次打开会让你填一次服务器地址（`10.10.1.18:18561` 这种），之后直接进；
-菜单里只有一项「换个地址」。构建方法见 [android-app/README.md](../android-app/README.md)。
+菜单里只有一项「换个地址」。
 
-> APK 目前需要自己编译。往后如果发到 Releases，这里会补上直接下载的链接。
+**在哪儿拿**：网页「更多 → 下载应用」，那里按服务器自己的版本给三个链接——
+安卓手机、电视盒子、飞牛 NAS 应用包。也可以直接去
+[Releases](https://github.com/madrays/trackferry/releases) 找同名文件。
+
+> 电视和飞牛包的说明分别在 [docs/android-tv.md](android-tv.md) 和 [fnos-app/README.md](../fnos-app/README.md)。

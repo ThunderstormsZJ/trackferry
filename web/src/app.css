@@ -918,3 +918,14 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .addr-error { color: #ff8a7a !important; }
 .addr-help { opacity: .72; }
 .addr-help code { padding: 1px 6px; border-radius: 5px; background: rgb(246 243 236 / .1); font-size: 12px; }
+
+/* 下载应用：手机、电视、飞牛包，链接按服务器自己的版本拼。 */
+.apps-dl { margin-top: 56px; display: grid; gap: 16px; }
+.apps-dl > div small { display: block; margin-top: 6px; color: var(--ink2); font-size: 13px; line-height: 1.7; }
+.apps-dl ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.apps-dl a { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; border-radius: 14px; background: rgb(246 243 236 / .06); border: 1px solid rgb(246 243 236 / .1); color: var(--ink); text-decoration: none; transition: background .25s, border-color .25s; }
+.apps-dl a:hover { background: rgb(246 243 236 / .1); border-color: rgb(246 243 236 / .2); }
+.apps-dl a b { display: block; font-size: 15px; }
+.apps-dl a small { display: block; margin-top: 4px; color: var(--ink2); font-size: 12.5px; line-height: 1.6; }
+.apps-dl a em { flex: none; font-style: normal; font-size: 12px; color: var(--ink2); opacity: .8; }
+.apps-dl-note { color: var(--ink2); font-size: 12px; opacity: .75; }

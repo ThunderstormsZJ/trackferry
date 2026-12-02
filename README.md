@@ -128,7 +128,10 @@ TrackFerry 住在你的 NAS 里。小爱音箱、电视、DLNA 功放、Chromeca
 | :---: | :---: |
 | ![电视首页](docs/images/tv-home.webp) | ![电视正在播放](docs/images/tv-player.webp) |
 
-电视应用在 [Releases](https://github.com/madrays/trackferry/releases) 下载：64 位盒子用 `trackferry-tv-<版本>-android-arm64-v8a.apk`，32 位用 `trackferry-tv-<版本>-android-armeabi-v7a.apk`（拿不准就用 32 位的，64 位盒子也能装），之后可以在设置页一键更新。说明见 [docs/android-tv.md](docs/android-tv.md)。
+网页「更多 → 下载应用」里按服务器自己的版本给了三个链接：安卓手机、电视盒子、飞牛应用包。
+也可以去 [Releases](https://github.com/madrays/trackferry/releases) 找同名文件——64 位盒子用
+`trackferry-tv-<版本>-android-arm64-v8a.apk`，32 位用 `...-armeabi-v7a.apk`（拿不准就用 32 位的，
+64 位盒子也能装），之后可以在设置页一键更新。说明见 [docs/android-tv.md](docs/android-tv.md)。
 
 <sub>截图全部使用演示数据：歌是生成的，乐队是虚构的，音箱是模拟的。</sub>
 

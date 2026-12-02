@@ -1,9 +1,9 @@
-# 安卓应用壳
+# 安卓应用
 
 把 TrackFerry 装成一个独立的应用：没有地址栏，没有工具栏，剩下的只有页面本身。
 
 ```bash
-cd android-twa
+cd android-app
 ./gradlew :app:assembleRelease
 # 产物 app/build/outputs/apk/release/app-release.apk
 ```
@@ -46,7 +46,7 @@ WebView 这条路绕开了整件事：没有校验，也就没有工具栏。
 ## 目录结构
 
 ```
-android-twa/
+android-app/
 ├── app/src/main/
 │   ├── AndroidManifest.xml
 │   ├── java/com/trackferry/app/

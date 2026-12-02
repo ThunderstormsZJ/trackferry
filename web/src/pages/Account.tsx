@@ -10,6 +10,7 @@ import { useInstall } from '../pwa';
 import { Signature } from '../components/Signature';
 import { Playing } from '../components/Playing';
 import { Listening } from '../components/Listening';
+import { AddressCard } from '../components/AddressCard';
 import { ThisDevice } from '../components/ThisDevice';
 import { Sources } from '../components/Sources';
 import { useBackdrop } from '../stage/Stage';
@@ -122,6 +123,7 @@ export function Account({ account, build, startScanning, onChanged, onLogout }: 
           )}
       </Setting>
 
+      <AddressCard />
       <Listening />
       <Sources onLight={sourceLight} />
       <ThisDevice />

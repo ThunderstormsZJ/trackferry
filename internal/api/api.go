@@ -128,6 +128,9 @@ func (s *Server) Handler() http.Handler {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	authed("POST /api/password", s.changePassword)
 	authed("GET /api/status", s.status)
+	// 音箱从哪里取歌：这个地址只有"正在访问的这个人"能给出最准的值。
+	authed("GET /api/public-url", s.publicURLState)
+	authed("PUT /api/public-url", s.publicURLSave)
 	if s.AI != nil {
 		authed("GET /api/ai-mode", s.aiState)
 		authed("GET /api/ai-mode/history", s.aiHistory)
@@ -417,14 +420,20 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if need {
-		s.showSetupCode()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"setup_required": need,
 		"authenticated":  !need && (s.cookieSession(r) || s.bearer(r)),
 		"build":          s.Build,
-	})
+	}
+	if need {
+		s.showSetupCode()
+		// 还没设密码时把初始化码一起给出：装完打开页面就能看到，不用去翻日志或文件管理器。
+		// 这时候本来就没有任何凭据可用，码只对"第一次设密码"有效，设完即失效。
+		if code, err := auth.LoadOrCreateSetupCode(s.SetupCodePath); err == nil && code != "" {
+			body["setup_code"] = code
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // showSetupCode puts the code at the end of the log when somebody opens the setup page, at

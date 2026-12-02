@@ -364,6 +364,8 @@ export interface TakeoverRun {
 
 export interface Session {
   setup_required: boolean;
+  /** 还没设密码时服务端直接给的初始化码；设好就没了。 */
+  setup_code?: string;
   authenticated: boolean;
   build: { version: string; commit: string };
 }
@@ -440,6 +442,9 @@ export const api = {
   installUpdate: () => request<UpdateStatus>('POST', '/api/update/install'),
   session: () => request<Session>('GET', '/api/session'),
   setup: (setup_code: string, password: string) => request('POST', '/api/setup', { setup_code, password }),
+  publicURL: () => request<{ url: string; ok: boolean }>('GET', '/api/public-url'),
+  setPublicURL: (url: string) => request<{ url: string; ok: boolean }>('PUT', '/api/public-url', { url }),
+  clearPublicURL: () => request<{ url: string; ok: boolean }>('PUT', '/api/public-url', { empty: true }),
   login: (password: string, remember: boolean) => request('POST', '/api/login', { password, remember }),
   logout: () => request('POST', '/api/logout'),
   changePassword: (current: string, next: string) => request('POST', '/api/password', { current, new: next }),

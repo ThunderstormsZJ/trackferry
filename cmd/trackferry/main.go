@@ -251,6 +251,10 @@ func serve() error {
 	}
 	go xm.Run(ctx)
 	hub := live.New()
+	// 页面里改过的地址存在设置里，优先于配置文件；这样装完能自己修，不用改文件重启。
+	if v, err := st.Setting(ctx, api.SettingPublicURL); err == nil && strings.TrimSpace(v) != "" {
+		cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(v), "/")
+	}
 	streams := stream.New(cfg.PublicBaseURL, cfg.MusicDir)
 	streams.Log = log
 	mb := cfg.MP3CacheMB

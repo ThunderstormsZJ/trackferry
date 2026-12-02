@@ -70,12 +70,19 @@ app() {
   cp "$f" "dist/trackferry-app-$v-arm64.apk"
 }
 
-# The fnOS package. Unsigned on purpose: fnpack needs a certificate issued by fnOS to sign,
-# and sideloading works without one.
+# The fnOS packages, one per architecture. Signed when this machine has the fnOS developer
+# certificate (.private/, .private/fnos/ or fnpack cert import); sideloading works either way,
+# the app center only accepts signed uploads.
 fpk() {
-  command -v fnpack >/dev/null 2>&1 || { echo "找不到 fnpack，先装上再发版" >&2; exit 1; }
-  PATH="$PWD/fnos-app:$PATH" bash fnos-app/build.sh --nosign
-  cp fnos-app/trackferry.fpk "dist/trackferry-$v-fnos.fpk"
+  local sign=() fp
+  fp="$(command -v fnpack || echo "$HOME/bin/fnpack")"
+  if [ -f .private/fnos/developer.key ] || [ -f .private/developer.key ] ||
+     { [ -x "$fp" ] && ! "$fp" cert status 2>&1 | grep -qi 'not configured\|missing'; }; then
+    sign=(--sign)
+  else
+    echo "  没有飞牛开发者证书：fpk 不签名（侧载能装，上架应用中心要签名）"
+  fi
+  fnos-app/build.sh ${sign[@]+"${sign[@]}"}
 }
 
 step 电视应用
@@ -125,10 +132,12 @@ for arch in amd64 arm64 arm; do
   go run ./scripts/sign "$v" "$arch" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
-# The fnOS package: a plain download too.
-f="dist/trackferry-$v-fnos.fpk"
-go run ./scripts/sign "$v" "fnos/any" "$f" > "$f.sig"
-assets+=("$f" "$f.sig")
+# The fnOS packages: plain downloads too.
+for a in x86 arm; do
+  f="dist/trackferry-$v-fnos-$a.fpk"
+  go run ./scripts/sign "$v" "fnos/$a" "$f" > "$f.sig"
+  assets+=("$f" "$f.sig")
+done
 # The phone app: a plain download, nothing fetches it automatically.
 f="dist/trackferry-app-$v-arm64.apk"
 go run ./scripts/sign "$v" "android/arm64" "$f" > "$f.sig"

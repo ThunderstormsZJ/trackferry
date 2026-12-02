@@ -1,76 +1,32 @@
 #!/bin/bash
+# 检查向导里填的缓存目录。留空合法：缓存就放在应用自己的数据目录里。
 
-p="${wizard_port:-}"
-if [ -n "${p}" ]; then
-    case "${p}" in
-        *[!0-9]*)
-            msg="端口只能是数字：「${p}」。"
-            ;;
-        *)
-            n=$((10#${p}))
-            msg=""
-            { [ "${n}" -ge 1024 ] && [ "${n}" -le 65535 ]; } || msg="端口要落在 1024–65535 之间：「${p}」。"
-            ;;
-    esac
-    if [ -n "${msg}" ]; then
-        [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
-        exit 1
-    fi
-fi
+say() { [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "$*" > "${TRIM_TEMP_LOGFILE}"; exit 1; }
 
-u="${wizard_url:-}"
-u="${u#"${u%%[![:space:]]*}"}"
-u="${u%"${u##*[![:space:]]}"}"
-if [ -n "${u}" ]; then
-    case "${u}" in
-        http://*) rest="${u#http://}" ;;
-        https://*) rest="${u#https://}" ;;
-        *) rest="${u}" ;;
-    esac
-    while [ "${rest}" != "${rest%/}" ]; do rest="${rest%/}"; done
-    case "${rest}" in
-        */*) rest="${rest%%/*}" ;;
-    esac
-    host="${rest}"
-    uport=""
-    case "${rest}" in
-        *:*)
-            uport="${rest##*:}"
-            host="${rest%:*}"
-            ;;
-    esac
-    pv="${wizard_port:-18561}"
-    if [ -n "${uport}" ]; then
-        msg="音箱访问地址只填局域网 IP 就行，不用带端口：端口自动跟随上面的「访问端口」（现在是 ${pv}）。填 ${host} 即可。"
-        [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
-        exit 1
-    fi
-    if [ -z "${host}" ]; then
-        msg="音箱访问地址看不懂：「${u}」。写成 192.168.1.10 这种「局域网 IP」的形式，端口自动跟随「访问端口」。"
-        [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
-        exit 1
-    fi
-    bad=""
-    case "${host}" in
-        127.*) bad=1 ;;
-        0.0.0.0) bad=1 ;;
-        localhost) bad=1 ;;
-    esac
-    case "${host}" in
-        *:*) bad=1 ;;
-    esac
-    if [ -n "${bad}" ]; then
-        msg="音箱访问地址不能写 127.0.0.1 或 localhost：音箱要从局域网来取音频，改成 NAS 的局域网 IPv4 地址。"
-        [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
-        exit 1
-    fi
-    case "${host}" in
-        *[!0-9.]*)
-            msg="音箱访问地址要填局域网 IPv4 地址（例如 192.168.1.10），不要填域名或 http://：「${u}」。"
-            [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
-            exit 1
-            ;;
-    esac
-fi
+p="$(printf '%s' "${wizard_cache_dir:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+while [ "${p}" != "${p%/}" ] && [ "${p}" != "/" ]; do p="${p%/}"; done
+[ -n "${p}" ] || exit 0
+
+case "${p}" in
+    /*) ;;
+    *) say "缓存目录要写完整路径，以 / 开头，例如 /vol1/1000/Cache/trackferry。" ;;
+esac
+case "/${p}/" in
+    */../* | */./*) say "缓存目录里不能有 . 或 ..：「${p}」。" ;;
+esac
+case "${p}" in
+    / | /vol[0-9]* )
+        # 存储空间的根目录本身不行，里面的文件夹可以。
+        case "${p}" in /vol[0-9]*/*) ;; *) say "不能直接用「${p}」，在里面建一个文件夹，例如 ${p%/}/Cache/trackferry。" ;; esac
+        ;;
+esac
+case "${p}" in
+    /bin* | /boot* | /dev* | /etc* | /lib* | /proc* | /root* | /run* | /sbin* | /sys* | /tmp* | /usr* | /var*)
+        say "「${p}」是系统目录，缓存请放到存储空间里，例如 /vol1/1000/Cache/trackferry。"
+        ;;
+esac
+[ -z "${TRIM_PKGVAR:-}" ] || case "${p}/" in
+    "${TRIM_PKGVAR}"/*) say "缓存目录不能放在应用自己的数据目录里面：那里本来就是缓存的默认位置，留空即可。" ;;
+esac
 
 exit 0

@@ -202,7 +202,7 @@ write_conf() {
         printf 'public_base_url: "%s"\n' "$(yaml_str "${url}")"
         printf 'takeover_speakers:\n'
         printf '  - "*"\n'
-        printf 'update_check: false\n'
+        printf 'update_check: true\n'
     } > "${CONF}.new" 2>/dev/null || die_user "数据目录写不进去：${DATA_DIR}"
     mv -f "${CONF}.new" "${CONF}" 2>/dev/null || die_user "数据目录写不进去：${DATA_DIR}"
     PUBURL="${url}"
@@ -300,6 +300,13 @@ start() {
         fi
     fi
 
+    # 升级归应用中心管。data/update 里如果留着以前下载的二进制与记录，程序启动时会让位
+    # 给它——那样跑的不是包里这份，版本对不上、应用中心也管不到。清了记录就不会让位。
+    if [ -f "${DATA_DIR}/update/installed.json" ]; then
+        rm -f "${DATA_DIR}/update/installed.json" 2>/dev/null
+        log "删掉了 data/update 里的旧更新记录：这个装法的升级由应用中心负责"
+    fi
+
     mkdir -p "${DATA_DIR}/private" 2>/dev/null
     local o
     o="$(owner)"
@@ -334,7 +341,8 @@ start() {
     fi
     export TRACKFERRY_URL="${PUBURL}"
     export TRACKFERRY_TAKEOVER="*"
-    export TRACKFERRY_UPDATE_CHECK=off
+    # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己。
+    export TRACKFERRY_PACKAGED=1
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"
     export TRIM_PKGVAR TRIM_APPDEST

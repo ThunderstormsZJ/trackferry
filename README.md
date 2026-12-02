@@ -134,7 +134,13 @@ TrackFerry 住在你的 NAS 里。小爱音箱、电视、DLNA 功放、Chromeca
 
 ## 快速开始
 
-准备一台装有 Docker 的 NAS（amd64 或 arm64；32 位 armv7 也有镜像，但还没在实机上测过），以及同一局域网内的小爱音箱。没有小爱也能用，只当电视和投放的总控。
+准备一台 NAS（amd64 或 arm64；32 位 armv7 也有镜像，但还没在实机上测过），以及同一局域网内的小爱音箱。没有小爱也能用，只当电视和投放的总控。
+
+两种装法，选一个：
+
+- **Docker**（下面这段）：任何有 Docker 的 NAS 都能用。
+- **飞牛应用包**：fnOS 用户装 `trackferry.fpk`，在应用中心里点装，不需要 Docker、不用写配置。
+  装完打开桌面图标，**初始化码直接显示在页面上**。详见 [fnos-app/README.md](fnos-app/README.md)。
 
 **1. 下载部署文件**
 
@@ -142,13 +148,15 @@ TrackFerry 住在你的 NAS 里。小爱音箱、电视、DLNA 功放、Chromeca
 mkdir -p trackferry && cd trackferry && curl -fLO https://raw.githubusercontent.com/madrays/trackferry/main/compose.yaml
 ```
 
-**2. 修改地址**
+**2. 看一眼配置**
 
-打开 `compose.yaml`，把 `TRACKFERRY_URL` 改成 NAS 的局域网地址：
+`compose.yaml` 现在只剩两处可能要改：端口，和要不要挂一个音乐文件夹当曲库（不用飞牛音乐时）。
 
-```yaml
-TRACKFERRY_URL: "http://192.168.1.10:18561"
-```
+音箱的取歌地址**不在这里配**——首次打开网页时，页面会拿你此刻的访问地址自动填好，
+之后在「设置 → 音箱从哪里取歌」里随时能改，改完立刻生效。
+
+> 老版本升级上来的 `compose.yaml` 里如果还留着 `TRACKFERRY_URL`，不删也能用：
+> 它只作为全新部署的初始值，页面里设过的值优先。
 
 不用飞牛音乐的话，顺手把 `volumes` 里音乐文件夹那一行的 `#` 去掉，改成自己的路径，末尾的 `:ro` 保留：
 
@@ -167,7 +175,11 @@ TRACKFERRY_URL: "http://192.168.1.10:18561"
 docker compose up -d
 ```
 
-**4. 查看初始化码**
+**4. 拿到初始化码**
+
+打开 `http://<NAS 地址>:18561`，**码会直接显示在页面上**——点一下就填进输入框。
+
+也可以用命令行再看一次：
 
 ```sh
 docker exec trackferry /trackferry setup-code
@@ -200,13 +212,30 @@ iPhone 用 Safari 打开，分享 → 添加到主屏幕。安卓和电脑见[�
 <details>
 <summary><b>更新</b></summary>
 
-“设置 → 关于”会提示新版本，点“更新”即可，起不来会自动退回。用的是 `ffmpeg` 镜像时没有这个按钮，用下面的命令更新。
+两种装法，更新方式不一样。
+
+**Docker 部署**
+
+“设置 → 关于”会提示新版本，点“更新”即可——它把新程序下载到 `data/update`，下次启动时接管，
+镜像本身不动，起不来会自动退回旧版本。用的是 `ffmpeg` 镜像时没有这个按钮，用下面的命令更新。
 
 也可以用命令：先备份 `data`，再在 `compose.yaml` 所在目录执行：
 
 ```sh
 docker compose pull && docker compose up -d
 ```
+
+**飞牛应用包（fnOS）**
+
+在应用中心里更新，和别的应用一样：有新版时应用中心会提示，点更新即可。
+
+这种装法**照样会检查新版本**：“设置 → 关于”里会告诉你有没有新版，但不给安装按钮，
+而是让你去应用中心点更新——程序装在 `app/server/` 下，由应用中心管；
+让它自己换版本会出现“应用中心显示 1.14、实际在跑 1.15 残留二进制”的错位。
+
+- 升级走应用中心；
+- 数据（管理密码、曲库索引、音箱设置、缓存）都保留，位置不变；
+- 缓存目录如果放在你自己授权的目录里，升级也不会动它。
 
 </details>
 

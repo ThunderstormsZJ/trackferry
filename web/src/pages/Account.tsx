@@ -273,6 +273,17 @@ function Install({ up, running, onStatus }: { up: UpdateStatus; running: string;
     return () => { gone = true; clearTimeout(timer); };
   }, [active]);
 
+  // 由系统包分发的版本（飞牛 fpk 之类）只报"有新版本"，换版本要走应用中心。
+  if (!up.installable && up.packaged) {
+    const newer = up.newer && up.latest && up.latest !== up.current;
+    if (!newer) return <p className="muted">已经是最新的。</p>;
+    return (
+      <div>
+        <p role="status">有新版本 <span className="num">{up.latest}</span>，当前是 <span className="num">{up.current}</span>。</p>
+        <p className="muted">这个版本由应用中心安装，升级也走应用中心：在应用中心找到 TrackFerry 点「更新」。数据不会动。</p>
+      </div>
+    );
+  }
   if (!up.installable) return null;
   const start = async () => {
     setAsking(false);

@@ -480,7 +480,9 @@ func serve() error {
 	restart := make(chan struct{})
 	// The image with ffmpeg is updated by pulling it: its binary is not among the Release files.
 	checker.Image = os.Getenv("TRACKFERRY_IMAGE")
-	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" {
+	// 由系统包分发时（飞牛的 fpk、以后的 deb），升级归包管理器：这里只负责发现新版本并说出来。
+	checker.Packaged = os.Getenv("TRACKFERRY_PACKAGED") != ""
+	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" && !checker.Packaged {
 		checker.Installer = &update.Installer{Data: cfg.DataDir, Backup: st.Backup, Restart: func() { close(restart) }}
 	}
 	checker.SetTVDir(filepath.Join(update.Dir(cfg.DataDir), "tv"))

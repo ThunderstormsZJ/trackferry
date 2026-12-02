@@ -253,6 +253,79 @@ done
 /var/apps/trackferry/target/server/trackferry-$(uname -m) reset-admin
 ```
 
+**设置页里找不到"检查更新"**
+正常。这个装法的升级归应用中心管，程序内的自更新是关的，理由见下面「更新」一节。
+
+**和 Docker 版能不能共存**
+不能同时跑——都占 18561。换过来时先 `docker stop trackferry && docker rm trackferry`。
+数据不会自动搬：要保留就先备份 Docker 那边的 `data/`，装好后复制到
+`/var/apps/trackferry/var/data/`。
+
+---
+
+## 更新
+
+**能检查，但不能在这里安装**——安装归应用中心。
+
+「设置 → 关于」会照常去 GitHub 看有没有新版本，发现了就这样说：
+
+```
+有新版本 1.15.0，当前是 1.14.0。
+这个版本由应用中心安装，升级也走应用中心：在应用中心找到 TrackFerry 点「更新」。数据不会动。
+```
+
+不会给你一个点一下就换版本的按钮——换了会出事：
+
+```
+镜像是容器时代的产物：更新包下载到 <data>/update，下次启动由它接管，镜像不动。
+这个包里程序就在 app/server/ 下，由应用中心管。
+要是还开着自更新，就会出现「应用中心显示 1.14，实际在跑 1.15 的残留二进制」，
+两边看到的版本永远对不上。
+```
+
+实现上靠一个环境变量，`cmd/main` 启动时设：
+
+```bash
+export TRACKFERRY_PACKAGED=1
+```
+
+程序看到它就只做三件事：检查、报告、把 `installable` 置为 `false`，不挂安装器。
+
+### 迁移过来时的一个坑
+
+如果 `data/` 是从 Docker 版复制来的，里面可能留着 `update/installed.json`。
+程序启动时看到它、并且记录的版本更新，就会**让位给那份下载过的二进制**——
+跑的不是包里这份，应用中心也管不到。
+
+`cmd/main` 因此在每次启动时清掉这个记录：
+
+```bash
+if [ -f "${DATA_DIR}/update/installed.json" ]; then
+    rm -f "${DATA_DIR}/update/installed.json"
+    log "删掉了 data/update 里的旧更新记录：这个装法的升级由应用中心负责"
+fi
+```
+
+### 两条路的对照
+
+| | 谁负责升级 | 「关于」里会说什么 |
+|---|---|---|
+| Docker 部署 | 程序自己（下载到 `data/update`，下次启动接管） | 有新版本，并给一个「更新」按钮 |
+| 飞牛应用包 | 应用中心（换 `app/server/` 里的文件） | 有新版本，请到应用中心更新 |
+
+### 版本号
+
+`manifest` 的 `version` 与仓库根的 `VERSION` 由 `build.sh` 保持一致，
+程序里的 `main.version` 也来自同一个值。所以三处永远是同一个数字：
+
+```
+VERSION              1.14.0
+manifest version=    1.14.0
+trackferry version   1.14.0（commit 也写进去）
+```
+
+升级时数据全部保留：管理密码、小米账号关联、曲库索引、音箱设置，以及你授权出去的缓存目录。
+
 ---
 
 ## 卸载

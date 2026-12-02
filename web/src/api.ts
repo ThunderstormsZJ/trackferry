@@ -2,7 +2,7 @@
 // CSRF header the server requires for cookie sessions.
 
 export interface UpdateStatus { enabled: boolean; current: string; latest?: string; newer: boolean; url?: string; notes?: string; published?: string; checked_ms?: number; error?: string;
-  proxy?: string; installable?: boolean; image?: string; failed?: string; install?: { phase: 'download' | 'check' | 'restart'; done?: number; total?: number; error?: string } }
+  proxy?: string; installable?: boolean; packaged?: boolean; image?: string; failed?: string; install?: { phase: 'download' | 'check' | 'restart'; done?: number; total?: number; error?: string } }
 
 export interface TVDevice { id: string; name: string; paired_at: string }
 

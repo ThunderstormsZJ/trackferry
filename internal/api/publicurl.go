@@ -3,11 +3,16 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
 
 // SettingPublicURL is where speakers are told to fetch audio. It is kept as a setting rather
@@ -23,7 +28,14 @@ func (s *Server) publicURL(ctx context.Context) string {
 			return strings.TrimRight(v, "/")
 		}
 	}
-	return strings.TrimRight(s.Config.PublicBaseURL, "/")
+	return s.deployURL()
+}
+
+// deployURL is the address the deployment wrote (TRACKFERRY_URL), not the page's.
+func (s *Server) deployURL() string {
+	// Only what main kept aside: Config.PublicBaseURL already holds the page's value when
+	// one was saved, and going back to it would undo the reset.
+	return strings.TrimRight(s.DeployURL, "/")
 }
 
 // normalisePublicURL accepts what a person would type in an address bar and returns the form the
@@ -57,11 +69,101 @@ func normalisePublicURL(raw string) (string, error) {
 // The page asks what address the speakers are using, and offers the one the browser reached us
 // by as the default: the browser is the only party that knows it for certain.
 func (s *Server) publicURLState(w http.ResponseWriter, r *http.Request) {
-	cur := s.publicURL(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"url": cur,
-		"ok":  cur != "",
-	})
+	writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
+}
+
+// publicURLBody says the address and where it comes from: "page" (set here), "config" (the
+// deployment's TRACKFERRY_URL) or "" (nothing yet).
+func (s *Server) publicURLBody(ctx context.Context) map[string]any {
+	cur := s.publicURL(ctx)
+	from := ""
+	if v, _ := s.Store.Setting(ctx, SettingPublicURL); strings.TrimSpace(v) != "" {
+		from = "page"
+	} else if cur != "" {
+		from = "config"
+	}
+	return map[string]any{"url": cur, "ok": cur != "", "from": from, "config": s.deployURL()}
+}
+
+// publicURLCheck opens an address the way a speaker would — under /stream/ — and sees whether
+// this very TrackFerry answers. It proves the address and any proxy in front of it carry the
+// audio path, not only the page. From the NAS itself a public address can fail where a speaker
+// would not (routers that do not loop back), so the page words a failure as a doubt.
+func (s *Server) publicURLCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	clean, err := normalisePublicURL(req.URL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_url", err.Error())
+		return
+	}
+	nonce := newProbe()
+	defer dropProbe(nonce)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	start := time.Now()
+	out := map[string]any{"url": clean}
+	hr, _ := http.NewRequestWithContext(ctx, http.MethodGet, clean+"/stream/_probe/"+nonce, nil)
+	res, err := probeClient.Do(hr)
+	switch {
+	case err != nil:
+		out["ok"], out["why"] = false, "unreachable"
+		out["detail"] = err.Error()
+	default:
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 256))
+		res.Body.Close()
+		switch {
+		case res.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "trackferry:"+nonce:
+			out["ok"] = true
+		case res.StatusCode == http.StatusOK:
+			out["ok"], out["why"] = false, "other" // something answers, but not this TrackFerry
+		default:
+			out["ok"], out["why"] = false, "status"
+			out["status"] = res.StatusCode // the page goes through, /stream/ does not
+		}
+	}
+	out["ms"] = time.Since(start).Milliseconds()
+	writeJSON(w, http.StatusOK, out)
+}
+
+// probeServe answers publicURLCheck's request, and only for a nonce it handed out.
+func (s *Server) probeServe(w http.ResponseWriter, r *http.Request) {
+	n := r.PathValue("nonce")
+	probeMu.Lock()
+	_, ok := probes[n]
+	probeMu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, "trackferry:"+n)
+}
+
+var (
+	probeMu     sync.Mutex
+	probes      = map[string]time.Time{}
+	probeClient = &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+)
+
+func newProbe() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	n := hex.EncodeToString(b)
+	probeMu.Lock()
+	probes[n] = time.Now()
+	probeMu.Unlock()
+	return n
+}
+
+func dropProbe(n string) {
+	probeMu.Lock()
+	delete(probes, n)
+	probeMu.Unlock()
 }
 
 func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +180,7 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.clearPublicURL()
-		writeJSON(w, http.StatusOK, map[string]any{"url": s.publicURL(r.Context()), "ok": s.publicURL(r.Context()) != ""})
+		writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
 		return
 	}
 	clean, err := normalisePublicURL(req.URL)
@@ -92,7 +194,7 @@ func (s *Server) publicURLSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// 换地址后新的取歌链接立刻生效，不用重启。
 	s.applyPublicURL(clean)
-	writeJSON(w, http.StatusOK, map[string]any{"url": clean, "ok": true})
+	writeJSON(w, http.StatusOK, s.publicURLBody(r.Context()))
 }
 
 // applyPublicURL hands the address to whoever builds speaker URLs.
@@ -104,7 +206,7 @@ func (s *Server) applyPublicURL(v string) {
 
 func (s *Server) clearPublicURL() {
 	if s.Stream != nil {
-		s.Stream.SetBase(strings.TrimRight(s.Config.PublicBaseURL, "/"))
+		s.Stream.SetBase(s.deployURL())
 	}
 }
 

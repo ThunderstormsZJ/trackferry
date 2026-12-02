@@ -34,11 +34,12 @@ export function Setup({ onDone }: { onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
+  const [packaged, setPackaged] = useState(false);
 
-  // 装完第一次打开就问到初始化码：服务端在还没设密码时会一起给出。
+  // 飞牛应用包装完第一次打开就问到初始化码；Docker 部署要去日志或命令里看。
   useEffect(() => {
     let live = true;
-    api.session().then((s) => { if (live && s.setup_code) setHint(s.setup_code); }).catch(() => {});
+    api.session().then((s) => { if (!live) return; setPackaged(!!s.packaged); if (s.setup_code) setHint(s.setup_code); }).catch(() => {});
     return () => { live = false; };
   }, []);
 
@@ -67,7 +68,9 @@ export function Setup({ onDone }: { onDone: () => void }) {
           <small>
             {hint
               ? <>这台机器上还没有管理员，初始化码就是下面这一串——点它直接填进上面的框。</>
-              : <>写在「应用文件」共享目录的 <code>初始化码.txt</code> 里，也可以在 NAS 上运行 <code>trackferry setup-code</code> 再看一次。</>}
+              : packaged
+                ? <>写在「应用文件」共享目录的 <code>初始化码.txt</code> 里。</>
+                : <>在容器启动日志里，也可以在 NAS 上运行 <code>docker exec trackferry /trackferry setup-code</code> 再看一次。</>}
           </small>
           {hint && (
             <button type="button" className="code-pill" onClick={() => setCode(hint)} aria-label="把这个初始化码填进去">

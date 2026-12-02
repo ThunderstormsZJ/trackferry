@@ -1,0 +1,4 @@
+# 程序是构建产物，不进仓库：每次跟着 VERSION 重新编译。
+# 打包前先跑 packaging/fnos/build.sh。
+app/server/
+trackferry.fpk

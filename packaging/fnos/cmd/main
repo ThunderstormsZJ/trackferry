@@ -1,0 +1,454 @@
+#!/bin/bash
+
+LOG_FILE="${TRIM_PKGVAR}/app.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+DATA_DIR="${TRIM_PKGVAR}/data"
+CONF="${DATA_DIR}/config.yaml"
+CODE_FILE="${TRIM_PKGVAR}/初始化码.txt"
+APPNAME=trackferry
+DEF_PORT=18561
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "${LOG_FILE}"; }
+
+# 日志会一直长：服务端每个请求都写一行。超过 20 MB 就只留最后 4000 行，
+# 免得一块盘被一个日志文件慢慢吃掉。
+trim_log() {
+    [ -f "${LOG_FILE}" ] || return 0
+    local size
+    size=$(wc -c < "${LOG_FILE}" 2>/dev/null || echo 0)
+    [ "${size:-0}" -gt $((20 * 1024 * 1024)) ] || return 0
+    tail -n 4000 "${LOG_FILE}" > "${LOG_FILE}.new" 2>/dev/null && mv -f "${LOG_FILE}.new" "${LOG_FILE}"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') 日志超过 20 MB，已只保留最后 4000 行" >> "${LOG_FILE}"
+}
+
+die_user() {
+    log "[ERROR] $*"
+    [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "$*" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+}
+
+owner() { stat -c %u:%g "${TRIM_PKGVAR}" 2>/dev/null; }
+
+share_dir() {
+    local p="${TRIM_DATA_SHARE_PATHS:-}"
+    p="${p%%:*}"
+    [ -n "${p}" ] || p="${TRIM_PKGVAR}/share"
+    printf '%s' "${p}"
+}
+
+write_note() {
+    local d body f o
+    body="$1"
+    o="$(owner)"
+    d="$(share_dir)"
+    f="${d}/初始化码.txt"
+    mkdir -p "${d}" 2>/dev/null
+    if ! printf '%s' "${body}" > "${f}" 2>/dev/null; then
+        f="${CODE_FILE}"
+        printf '%s' "${body}" > "${f}" 2>/dev/null || return 1
+    fi
+    chmod 644 "${f}" 2>/dev/null
+    [ -z "${o}" ] || chown "${o}" "${f}" 2>/dev/null
+    NOTE_FILE="${f}"
+    return 0
+}
+
+session_json() {
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --noproxy '*' -m 3 "http://127.0.0.1:${PORT}/api/session" 2>/dev/null
+}
+
+setup_finished() {
+    local i out
+    for i in $(seq 1 50); do
+        out="$(session_json)"
+        if [ -n "${out}" ]; then
+            printf '%s' "${out}" | grep -qE '"setup_required"[[:space:]]*:[[:space:]]*false'
+            return $?
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+port_busy() {
+    local p="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}\$"
+        return $?
+    fi
+    grep -qE ":$(printf '%04X' "${p}") " /proc/net/tcp 2>/dev/null
+}
+
+cpu_arch() {
+    local arch
+    arch="$(printf '%s' "${TRIM_SYS_ARCH:-$(uname -m)}" | tr 'A-Z' 'a-z')"
+    case "${arch}" in
+        x86_64 | amd64 | x86) echo amd64 ;;
+        aarch64 | arm64 | arm) echo arm64 ;;
+        *) echo "" ;;
+    esac
+}
+
+bin_path() {
+    local c
+    c="$(cpu_arch)"
+    [ -n "${c}" ] || return 0
+    echo "${TRIM_APPDEST}/server/${APPNAME}-${c}"
+}
+
+pid_alive() {
+    [ -f "${PID_FILE}" ] || return 1
+    local pid
+    pid="$(cat "${PID_FILE}" 2>/dev/null)"
+    [ -n "${pid}" ] || return 1
+    kill -0 "${pid}" 2>/dev/null
+}
+
+as_user() {
+    local o u n
+    o="$(owner)"
+    u="${o%%:*}"
+    if [ -n "${u}" ] && [ "${u}" != "0" ]; then
+        n="$(id -un "${u}" 2>/dev/null)"
+        [ -n "${n}" ] || return 0
+        echo "${n}"
+        return 0
+    fi
+    if [ -n "${TRIM_USERNAME:-}" ] && [ "${TRIM_USERNAME}" != "root" ]; then
+        echo "${TRIM_USERNAME}"
+    fi
+}
+
+find_ffmpeg() {
+    local p
+    for p in /usr/bin/ffmpeg /usr/local/bin/ffmpeg; do
+        [ -x "${p}" ] && { printf '%s' "${p}"; return 0; }
+    done
+    p="$(command -v ffmpeg 2>/dev/null)"
+    [ -n "${p}" ] && [ -x "${p}" ] && printf '%s' "${p}"
+    return 0
+}
+
+lan_ip() {
+    local ip
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+    [ -n "${ip}" ] || ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    [ -n "${ip}" ] || ip="127.0.0.1"
+    echo "${ip}"
+}
+
+norm_dir() {
+    local p
+    p="$(printf '%s' "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    case "${p}" in
+        "~" | "~/"*) p="${HOME}${p#\~}" ;;
+    esac
+    while [ "${p}" != "${p%/}" ] && [ "${p}" != "/" ]; do p="${p%/}"; done
+    printf '%s' "${p}"
+}
+
+yaml_str() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+norm_url() {
+    local raw
+    raw="$(printf '%s' "${1:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    while [ "${raw}" != "${raw%/}" ] && [ "${raw}" != "/" ]; do raw="${raw%/}"; done
+    [ -n "${raw}" ] || return 0
+
+    # 三种填法，各按各的意思来：
+    #   完整地址（http:// 或 https:// 开头）—— 用户的，原样用，端口由他自己写。
+    #                                                异地反代到公网就是这一种。
+    #   带端口的裸主机（192.168.1.10:9000）—— 补个 http:// 即可。
+    #   裸 IP 或域名 —— 补 http:// 和我们自己的端口，这是局域网最常见的情况。
+    case "${raw}" in
+        http://* | https://*) printf '%s' "${raw}"; return 0 ;;
+    esac
+    case "${raw}" in
+        *:*)
+            # 排除 IPv6（[::1] 这种方括号开头的不当作 host:port）
+            case "${raw}" in
+                "["*) printf 'http://%s' "${raw}"; return 0 ;;
+            esac
+            printf 'http://%s' "${raw}"
+            return 0
+            ;;
+    esac
+    printf 'http://%s:%s' "${raw}" "${PORT}"
+}
+
+write_conf() {
+    local url
+    url="${wizard_url:-}"
+    if [ -n "${url}" ]; then
+        url="$(norm_url "${url}")"
+        # 127.0.0.1 与 localhost 等于让音箱连它自己，换成这台机器的局域网地址。
+        case "${url}" in
+            *://127.0.0.1* | *://localhost*)
+                url="$(printf '%s' "${url}" | sed -e "s|://127\.0\.0\.1|://$(lan_ip)|" -e "s|://localhost|://$(lan_ip)|")"
+                log "填的是本机回环地址，已换成局域网地址：${url}"
+                ;;
+        esac
+        [ -n "${url}" ] || die_user "音箱访问地址看不懂：「${wizard_url}」。写成 192.168.8.9:18561 这种「局域网 IP:端口」的形式。"
+    else
+        # 向导已经要求必填，走到这里说明是设置页清空了：退回自动识别。
+        url="http://$(lan_ip):${PORT}"
+    fi
+    mkdir -p "${DATA_DIR}" 2>/dev/null
+    {
+        printf 'data_dir: "%s"\n' "$(yaml_str "${DATA_DIR}")"
+        printf 'public_base_url: "%s"\n' "$(yaml_str "${url}")"
+        printf 'takeover_speakers:\n'
+        printf '  - "*"\n'
+        printf 'update_check: false\n'
+    } > "${CONF}.new" 2>/dev/null || die_user "数据目录写不进去：${DATA_DIR}"
+    mv -f "${CONF}.new" "${CONF}" 2>/dev/null || die_user "数据目录写不进去：${DATA_DIR}"
+    PUBURL="${url}"
+    MUSICDIR="飞牛音乐或音乐文件夹"
+}
+
+show_code() {
+    local code i
+    for i in $(seq 1 30); do
+        [ -f "${DATA_DIR}/private/setup_code" ] && break
+        sleep 0.1
+    done
+    if [ ! -f "${DATA_DIR}/private/setup_code" ]; then
+        clear_code
+        return 0
+    fi
+    code="$(tr -d '\r\n' < "${DATA_DIR}/private/setup_code" 2>/dev/null)"
+    if [ -z "${code}" ]; then
+        clear_code
+        return 0
+    fi
+    write_note "TrackFerry 首次设置
+
+一、在浏览器打开：${PUBURL}
+二、初始化码：${code}
+三、设一个至少 8 位的管理密码，之后用密码登录。
+
+这串初始化码只能用一次。设好密码后，这个文件会自动改成「已经设置过」。
+如果在文件管理器里看到的是乱码，打开应用图标看页面上的初始化码也可以。
+"
+    log "首次设置：打开 ${PUBURL}，初始化码 ${code}（也写在 ${NOTE_FILE}）"
+}
+
+clear_code() {
+    local body
+    body="TrackFerry 的管理密码已经设置过了，初始化码失效。
+
+打开：${PUBURL}
+忘了密码就在 NAS 上执行：${TRIM_APPDEST}/server/trackferry-$(cpu_arch) reset-admin
+
+这个文件可以删掉。
+"
+    write_note "${body}"
+    log "管理密码已设置，初始化码作废"
+}
+
+start() {
+    trim_log
+    if pid_alive; then
+        log "已在运行，pid=$(cat "${PID_FILE}")"
+        return 0
+    fi
+    local bin
+    bin="$(bin_path)"
+    [ -n "${bin}" ] || die_user "认不出这台设备的 CPU（${TRIM_SYS_ARCH:-$(uname -m)}），包里只有 x86_64 与 ARM64 两套程序。"
+    if [ -f "${bin}" ] && [ ! -x "${bin}" ]; then
+        chmod 755 "${bin}" 2>/dev/null
+    fi
+    [ -x "${bin}" ] || die_user "包里缺少这份程序：${bin}"
+
+    # 缓存（转码的 MP3、封面缩略图、在线封面）会越攒越大，允许放到另一块盘上。
+    # 用软链而不是改程序：程序眼里路径没变，实际落在用户选的地方。
+    if [ -z "${wizard_cache_dir:-}" ]; then
+        log "没有填缓存目录，缓存会留在应用目录：${DATA_DIR}"
+    fi
+    if [ -n "${wizard_cache_dir:-}" ]; then
+        local cache_root d o
+        cache_root="$(norm_dir "${wizard_cache_dir}")"
+        # 目录建不出来不该让整个应用起不来——那样连初始化码都拿不到。
+        # 先试着自己建；不行就退回应用目录，把原因和该去哪儿授权写进日志。
+        if [ -n "${cache_root}" ] && ! mkdir -p "${cache_root}" 2>/dev/null; then
+            log "[WARN] 缓存目录用不了：${cache_root}"
+            log "       多半是没给权限。到「应用设置 → 授权目录」把 ${cache_root} 加进去（读写），再重启应用。"
+            log "       这次缓存仍放在应用目录：${DATA_DIR}"
+            cache_root=""
+        fi
+        if [ -n "${cache_root}" ] && [ ! -w "${cache_root}" ]; then
+            log "[WARN] 缓存目录不可写：${cache_root}（授权后再重启应用）"
+            cache_root=""
+        fi
+        if [ -n "${cache_root}" ]; then
+            o="$(owner)"
+            [ -z "${o}" ] || chown "${o}" "${cache_root}" 2>/dev/null
+            for d in mp3 cache thumbs netcovers; do
+                if [ -d "${DATA_DIR}/${d}" ] && [ ! -L "${DATA_DIR}/${d}" ]; then
+                    mkdir -p "${cache_root}/${d}"
+                    cp -a "${DATA_DIR}/${d}/." "${cache_root}/${d}/" 2>/dev/null
+                    rm -rf "${DATA_DIR:?}/${d}"
+                fi
+                mkdir -p "${cache_root}/${d}" 2>/dev/null
+                ln -sfn "${cache_root}/${d}" "${DATA_DIR}/${d}" 2>/dev/null
+                [ -z "${o}" ] || chown -h "${o}" "${DATA_DIR}/${d}" 2>/dev/null
+            done
+            log "缓存目录：${cache_root}"
+        fi
+    fi
+
+    mkdir -p "${DATA_DIR}/private" 2>/dev/null
+    local o
+    o="$(owner)"
+    [ -z "${o}" ] || chown -R "${o}" "${DATA_DIR}" 2>/dev/null
+
+    # 端口写死，不自动顺延：桌面图标的地址、音箱拿到的地址、电视连的端口都在装的时候
+    # 就定下来了，装完偷偷换一个只会让人以为应用坏了。
+    # 端口不再由用户填：桌面图标、音箱地址、电视端口都按它算，让用户改只会让三处对不上。
+    PORT="${TRIM_SERVICE_PORT:-${DEF_PORT}}"
+    case "${PORT}" in
+        '' | *[!0-9]*) die_user "端口「${PORT}」不是数字。" ;;
+    esac
+    if [ "${PORT}" -lt 1024 ] || [ "${PORT}" -gt 65534 ]; then
+        die_user "端口 ${PORT} 不能用：请在 1024 到 65534 之间。"
+    fi
+    TVPORT=$((PORT + 1))
+    if port_busy "${PORT}"; then
+        die_user "端口 ${PORT} 已被别的程序占用。先停掉占用它的程序（例如旧版 Docker 容器），或者把访问端口改成一个空着的再装。"
+    fi
+    if port_busy "${TVPORT}"; then
+        die_user "电视端要用的端口 ${TVPORT}（访问端口加一）已被占用。换个访问端口，或者先停掉占用者。"
+    fi
+
+    write_conf
+
+    export TRACKFERRY_CONFIG="${CONF}"
+    export TRACKFERRY_LISTEN="0.0.0.0:${PORT}"
+    if [ -n "${TVPORT}" ]; then
+        export TRACKFERRY_TV_LISTEN="0.0.0.0:${TVPORT}"
+    else
+        export TRACKFERRY_TV_LISTEN="off"
+    fi
+    export TRACKFERRY_URL="${PUBURL}"
+    export TRACKFERRY_TAKEOVER="*"
+    export TRACKFERRY_UPDATE_CHECK=off
+    FFMPEG_BIN="$(find_ffmpeg)"
+    [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"
+    export TRIM_PKGVAR TRIM_APPDEST
+
+    local ruser ru rg
+    ruser="$(as_user)"
+    if [ "$(id -u)" != "0" ]; then
+        setsid nohup "${bin}" serve >> "${LOG_FILE}" 2>&1 < /dev/null &
+    elif [ -n "${ruser}" ]; then
+        chown -R "${ruser}" "${DATA_DIR}" 2>/dev/null
+        ru="$(id -u "${ruser}" 2>/dev/null)"
+        rg="$(id -g "${ruser}" 2>/dev/null)"
+        if command -v setpriv >/dev/null 2>&1 && [ -n "${ru}" ] && [ -n "${rg}" ]; then
+            setsid nohup setpriv --reuid="${ru}" --regid="${rg}" --init-groups \
+                "${bin}" serve >> "${LOG_FILE}" 2>&1 < /dev/null &
+        else
+            setsid nohup runuser -u "${ruser}" -- "${bin}" serve >> "${LOG_FILE}" 2>&1 < /dev/null &
+        fi
+    else
+        die_user "数据目录的属主是 root，TrackFerry 不能以 root 运行；卸载后重装一次。"
+    fi
+    echo $! > "${PID_FILE}"
+
+    local i
+    for i in $(seq 1 100); do
+        port_busy "${PORT}" && break
+        pid_alive || break
+        sleep 0.1
+    done
+
+    if ! pid_alive; then
+        for i in $(pgrep -f -- "${bin} serve" 2>/dev/null); do
+            [ "${i}" = "$$" ] && continue
+            echo "${i}" > "${PID_FILE}"
+            break
+        done
+    fi
+
+    if ! pid_alive || ! port_busy "${PORT}"; then
+        local tail_msg
+        tail_msg="$(tail -n 12 "${LOG_FILE}" 2>/dev/null)"
+        kill "$(cat "${PID_FILE}" 2>/dev/null)" 2>/dev/null
+        rm -f "${PID_FILE}"
+        log "[ERROR] 启动失败，端口 ${PORT} 没有起来"
+        [ -z "${TRIM_TEMP_LOGFILE:-}" ] || printf '%s\n' "${tail_msg}" > "${TRIM_TEMP_LOGFILE}"
+        exit 1
+    fi
+
+    log "已启动 pid=$(cat "${PID_FILE}") 端口=${PORT} 电视端口=${TVPORT:-关} 地址=${PUBURL} 曲库=${MUSICDIR} 转码=${FFMPEG_BIN:-无}"
+    if setup_finished; then
+        clear_code
+    else
+        show_code
+    fi
+}
+
+stop() {
+    local pid i bin
+    bin="$(bin_path)"
+    pid=""
+    if pid_alive; then
+        pid="$(cat "${PID_FILE}")"
+    fi
+    if [ -n "${pid}" ]; then
+        log "准备停止 pid=${pid}"
+        kill "${pid}" 2>/dev/null
+    fi
+    if [ -n "${bin}" ]; then
+        for i in $(seq 1 200); do
+            [ -z "$(pgrep -f -- "${bin} serve" 2>/dev/null)" ] && break
+            sleep 0.1
+        done
+        for i in $(pgrep -f -- "${bin} serve" 2>/dev/null); do
+            [ "${i}" = "$$" ] && continue
+            kill -9 "${i}" 2>/dev/null
+        done
+    fi
+    if [ -n "${pid}" ]; then
+        kill -9 "${pid}" 2>/dev/null
+    fi
+    rm -f "${PID_FILE}" 2>/dev/null
+    log "已停止"
+}
+
+restart() {
+    stop
+    start
+}
+
+status() {
+    if pid_alive; then
+        exit 0
+    fi
+    local bin pid
+    bin="$(bin_path)"
+    if [ -n "${bin}" ]; then
+        for pid in $(pgrep -f -- "${bin} serve" 2>/dev/null); do
+            [ "${pid}" = "$$" ] && continue
+            echo "${pid}" > "${PID_FILE}" 2>/dev/null
+            exit 0
+        done
+    fi
+    exit 3
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) restart ;;
+    status) status ;;
+    *)
+        echo "用法: $0 {start|stop|restart|status}" >&2
+        exit 2
+        ;;
+esac
+
+exit 0

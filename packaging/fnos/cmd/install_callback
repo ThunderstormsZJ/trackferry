@@ -1,0 +1,31 @@
+#!/bin/bash
+
+arch="$(printf '%s' "${TRIM_SYS_ARCH:-$(uname -m)}" | tr 'A-Z' 'a-z')"
+case "${arch}" in
+    x86_64 | amd64 | x86) want=trackferry-amd64 ;;
+    aarch64 | arm64 | arm) want=trackferry-arm64 ;;
+    *) want="" ;;
+esac
+
+if [ -n "${want}" ] && [ ! -f "${TRIM_APPDEST}/server/${want}" ]; then
+    msg="包里缺少这份程序：server/${want}，请重新下载完整的安装包。"
+    [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+fi
+
+chmod +x "${TRIM_APPDEST}"/server/* 2>/dev/null
+
+if [ -n "${want}" ] && [ ! -x "${TRIM_APPDEST}/server/${want}" ]; then
+    msg="程序没能设为可执行：server/${want}，请重新安装或重新下载安装包。"
+    [ -z "${TRIM_TEMP_LOGFILE:-}" ] || echo "${msg}" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+fi
+
+mkdir -p "${TRIM_PKGVAR}/data/private" 2>/dev/null
+OWNER="$(stat -c %u:%g "${TRIM_PKGVAR}" 2>/dev/null)"
+[ -z "${OWNER}" ] || chown -R "${OWNER}" "${TRIM_PKGVAR}" 2>/dev/null
+chmod -R u+rwX "${TRIM_PKGVAR}" 2>/dev/null
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') 安装完成，数据在 ${TRIM_PKGVAR}/data" >> "${TRIM_PKGVAR}/app.log" 2>/dev/null
+
+exit 0

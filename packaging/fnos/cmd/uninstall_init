@@ -1,0 +1,6 @@
+#!/bin/bash
+
+CMD="$(dirname "$0")/main"
+[ -x "${CMD}" ] || exit 0
+"${CMD}" stop >> "${TRIM_PKGVAR}/app.log" 2>&1
+exit 0

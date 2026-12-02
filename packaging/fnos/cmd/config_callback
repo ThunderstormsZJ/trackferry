@@ -1,0 +1,12 @@
+#!/bin/bash
+
+CMD="$(dirname "$0")/main"
+[ -x "${CMD}" ] || exit 0
+
+wizard_port="${wizard_port:-}" \
+wizard_url="${wizard_url:-}" \
+    "${CMD}" restart >> "${TRIM_PKGVAR}/app.log" 2>&1
+
+echo "$(date '+%Y-%m-%d %H:%M:%S') 设置已保存，服务已按新设置重启" >> "${TRIM_PKGVAR}/app.log" 2>/dev/null
+
+exit 0

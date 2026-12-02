@@ -45,7 +45,7 @@ cd "$here"
 [ "$(field appname)" = trackferry ] || fail "manifest 的 appname 必须是 trackferry：它和上架时登记的名字绑定，永远不能改"
 [ "$(field version)" = "$version" ] || fail "manifest 的 version 是 $(field version)，VERSION 是 $version。用 scripts/release.sh 改版本号"
 case "$(field changelog)" in "$version："*) ;; *) fail "manifest 的 changelog 要以「$version：」开头，写这一版用户看得懂的一两句话" ;; esac
-[ "$(field changelog | wc -m)" -le 300 ] || fail "manifest 的 changelog 太长（超过 300 字），挑最要紧的写"
+[ "$(field changelog | perl -CI -ne 'chomp; print length')" -le 300 ] || fail "manifest 的 changelog 太长（超过 300 字），挑最要紧的写"
 launch="$(field desktop_applaunchname)"
 [ "${#launch}" -le 32 ] || fail "desktop_applaunchname 超过 32 个字符"
 node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[".url"]||{}; if(!c[process.argv[2]]) process.exit(1)' \

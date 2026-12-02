@@ -31,7 +31,7 @@ TrackFerry 是单个静态二进制（`CGO_ENABLED=0`，SQLite 用纯 Go 的 mod
 ## 目录结构
 
 ```
-packaging/fnos/
+fnos-app/
 ├── manifest                应用元数据：名字、版本、平台、端口
 ├── ICON.PNG                64×64，应用中心列表图标
 ├── ICON_256.PNG            256×256，详情页图标

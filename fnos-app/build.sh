@@ -10,12 +10,12 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
+root="$(cd "$here/.." && pwd)"
 version="$(tr -d '[:space:]' < "$root/VERSION")"
 commit="$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo local)"
 ld="-s -w -X main.version=$version -X main.commit=$commit -X main.repo=madrays/trackferry"
 
-echo "编译 $version（$commit）"
+echo "编译 ${version}（${commit}）"
 cd "$root"
 mkdir -p "$here/app/server"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ld" -o "$here/app/server/trackferry-amd64" ./cmd/trackferry
@@ -25,10 +25,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$ld" -o "$her
 sed -i.bak "s/^version=.*/version=$version/" "$here/manifest" && rm -f "$here/manifest.bak"
 
 echo "打包"
+fnpack="$(command -v fnpack || true)"
+[ -n "$fnpack" ] || fnpack="/usr/local/bin/fnpack"
+[ -x "$fnpack" ] || {
+    echo "找不到 fnpack。装一个：" >&2
+    echo "  curl -L https://static2.fnnas.com/fnpack/fnpack-1.3.3-darwin-arm64 -o /usr/local/bin/fnpack" >&2
+    echo "  chmod +x /usr/local/bin/fnpack" >&2
+    exit 1
+}
 cd "$here"
 if [ "${1:-}" = "--sign" ]; then
-    fnpack build
+    "$fnpack" build
 else
-    fnpack build --nosign
+    "$fnpack" build --nosign
 fi
 echo "产物：$here/trackferry.fpk"

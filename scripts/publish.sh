@@ -13,6 +13,8 @@ if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
     [ -n "$j" ] && [ -x "$j/bin/java" ] && { export JAVA_HOME="$j"; break; }
   done
 fi
+# The Android SDK where Android Studio puts it, when neither ANDROID_HOME nor local.properties says.
+[ -n "${ANDROID_HOME:-}" ] || { [ -d "$HOME/Library/Android/sdk" ] && export ANDROID_HOME="$HOME/Library/Android/sdk"; } || true
 step() { printf '\n▸ %s\n' "$*"; }
 
 step "核对 $tag"

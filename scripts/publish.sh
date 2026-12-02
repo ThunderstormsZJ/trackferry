@@ -7,6 +7,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 v="$(tr -d '[:space:]' < VERSION)"; tag="v$v"; image=madrays/trackferry; repo=madrays/trackferry
+# Gradle wants JDK 17. A shell started outside a login profile often has no Java: look for it.
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+  for j in /opt/homebrew/opt/openjdk@17 /usr/local/opt/openjdk@17 "$(/usr/libexec/java_home -v 17 2>/dev/null || true)"; do
+    [ -n "$j" ] && [ -x "$j/bin/java" ] && { export JAVA_HOME="$j"; break; }
+  done
+fi
 step() { printf '\n▸ %s\n' "$*"; }
 
 step "核对 $tag"

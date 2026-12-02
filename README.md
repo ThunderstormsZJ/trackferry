@@ -198,7 +198,10 @@ docker exec trackferry /trackferry setup-code
 
 **6. 装到手机，全家一起用**
 
-iPhone 用 Safari 打开，分享 → 添加到主屏幕。安卓和电脑见[装到手机或电脑桌面](docs/usage.md#装到手机或电脑桌面)。
+iPhone 用 Safari 打开，分享 → 添加到主屏幕。
+
+安卓还有另一个选择：装 [android-app](android-app/README.md) 那个 APK——独立的应用、没有地址栏，
+后台播放靠前台服务保活，比浏览器更稳。两种方式的取舍见[装到手机或电脑桌面](docs/usage.md#装到手机或电脑桌面)。
 
 家里每个人用同一个管理密码登录。每台设备会自动起个名字，在“更多 → 这台设备”里改成“客厅 iPad”这样好认的，往音箱送歌时会写上是谁点的。见[家里多人一起用](docs/usage.md#家里多人一起用)。
 
@@ -266,6 +269,7 @@ docker compose -f compose.yaml -f compose.build.yaml up -d --build
 | 🗣️ [使用说明](docs/usage.md) | 🔌 [接口](docs/api.md) |
 | 📱 [装到手机](docs/usage.md#装到手机或电脑桌面) | 🎧 [音箱的三种模式](docs/usage.md#音箱的三种模式) |
 | 📺 [电视端](docs/android-tv.md) | 🔁 [连续播放](docs/usage.md#连续播放) |
+| 📲 [安卓应用](android-app/README.md) | 🐟 [飞牛应用包](fnos-app/README.md) |
 | 🏠 [接入 Home Assistant](docs/homeassistant.md) | 🤝 [参与贡献](CONTRIBUTING.md) |
 | ⚙️ [配置](docs/configuration.md) | 📝 [更新记录](CHANGELOG.md) |
 | 🩺 [问题排查](docs/troubleshooting.md) | 💛 [致谢](docs/credits.md) |

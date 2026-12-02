@@ -21,8 +21,9 @@ Activity 全屏
 └── WebView  ← 加载 http://<你的 NAS>:18561/
 ```
 
-渲染引擎是设备上的 Chrome WebView，与主屏 PWA 同一个内核。页面里的
-`navigator.mediaSession` 照样生效，所以锁屏和通知栏的播放控制不需要另搭一层桥。
+渲染引擎是设备上的 Chrome WebView，与主屏 PWA 同一个内核。但系统 WebView
+**不会**把页面里的 `navigator.mediaSession` 交给手机，锁屏和通知栏什么都看不到，
+所以另搭了一层桥，见下面「后台播放」。
 
 ---
 
@@ -132,17 +133,34 @@ android {
 WebView 里的声音在没有前台服务时，会被系统在几十秒内断掉。所以：
 
 ```kotlin
-override fun onStop()  { KeepAliveService.start(this) }   // 切后台
+override fun onStop()  { if (Playback.loaded) KeepAliveService.start(this) }  // 切后台，有歌才挂
 override fun onStart() { KeepAliveService.stop(this) }    // 回前台
 ```
 
-服务挂一个**低优先级、静音**的通知（`IMPORTANCE_MIN`），只用来告诉系统
-"这个应用还在干活"，不抢媒体通知的位置——媒体通知由页面自己的
-`mediaSession` 发。
+锁屏、通知栏和耳机线控由 `Playback.kt` 负责：
+
+- 页面通过 `TrackFerryApp.media(json)` 告诉应用在放什么、放没放；应用开一个系统
+  `MediaSession`，前台服务挂一张 MediaStyle 卡片（上一首、播放/暂停、下一首），
+  锁屏上可见。
+- 锁屏上按的键经 `window.__trackferryMedia` 原样交还页面，换歌、暂停仍由页面决定。
+- 放着的时候（含两首歌之间的缓冲）拿住 CPU 唤醒锁和 Wi-Fi 锁，熄屏后一首放完也能
+  取到下一首；暂停就立刻放开。
+
+切到后台时只有队列里有歌才拉起前台服务；什么都没放就不挂通知。
+
+## 出事时自己恢复
+
+- 连不上服务器（主框架加载失败，或返回 5xx）：盖一层说明，写明连的是哪个地址；
+  网络一回来（`NetworkCallback`）或每 8 秒自动重试，回到前台也会立刻重试。
+  可以手动「重试」或「换个地址」。恢复后清掉网页历史，返回键不会退回出错页。
+- 渲染进程被系统杀掉（`onRenderProcessGone`）：换一个新的 WebView 重新载入，
+  锁屏的桥一起重接，应用本身不退出。Android 8 起把渲染进程标成重要，
+  切到后台也不被优先回收。
 
 需要的权限：
 
 ```xml
+<uses-permission android:name="android.permission.WAKE_LOCK" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

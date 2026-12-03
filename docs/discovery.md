@@ -6,13 +6,14 @@
 
 ---
 
-## 一、三家都能免费拿到
+## 一、四家都能免费拿到
 
 | 平台 | 拿什么 | 结果 |
 | --- | --- | --- |
 | 网易云 | 歌单（榜单其实是歌单） | 热歌榜 200 首 |
 | 酷狗 | 榜单 `rankid` | TOP500 共 500 首 |
 | 酷我 | 榜单 `bang id` | 热歌榜（`num` 是总数） |
+| QQ | 榜单 `topid` | 有数据，按 `song_begin` 翻页 |
 
 咪咕没有可用的榜单接口：`music.migu.cn/v3/api/*` 一律 301 跳单页应用，`pc/bmw/playlist/*` 报 `299997`。歌单**搜索**能用，详情与曲目拿不到，列表点进去是空的，所以不做。
 
@@ -112,13 +113,39 @@ GET https://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=<0 基>&rn=<n>&type=
 
 封面是 `http://img1.kuwo.cn/...`，要转 https。
 
+### QQ：`topid` + 条目偏移
+
+```
+GET https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid=<id>&format=json&page=detail&tpl=3&type=top&song_begin=<偏移>&song_num=<n>
+Referer: https://y.qq.com/
+```
+
+返回 `songlist[]`，每条是 `{ rank, data: {...} }`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `data.songmid` | 解析用的主键 |
+| `data.songname` | 歌名 |
+| `data.singer[].name` | 歌手 |
+| `data.interval` | 秒 |
+| `data.albumname` / `.albummid` | 专辑 |
+
+已有 topid：
+
+```
+巅峰榜·流行指数  4     巅峰榜·热歌  26
+巅峰榜·新歌      27    飙升榜       62
+```
+
+**注意**：QQ 的免费直链已经关了（实测 `CgiGetVkey` 返回的 `purl` 是空字符串），所以 QQ 榜单里的歌要靠自定义源补地址才放得出来。这是四家里最脆的一环。
+
 ---
 
 ## 三、跨家通用的坑
 
 ### 封面转 https
 
-三家给的封面地址都是 `http://`。网页会被混合内容策略拦，iOS 端 ATS 直接拦。取出来一律替换协议头。
+几家给的封面地址都是 `http://`。网页会被混合内容策略拦，iOS 端 ATS 直接拦。取出来一律替换协议头。
 
 ### 分页语义不统一
 
@@ -126,9 +153,10 @@ GET https://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=<0 基>&rn=<n>&type=
 网易云  不用翻页（一次给 10 条 + 全部 id）
 酷狗    page  1 基页码
 酷我    pn    0 基页码
+QQ      song_begin 条目偏移
 ```
 
-对外统一成**条目偏移当游标**，各平台自己换算。别把这三种语义漏到接口外面去，不然前端要写三套翻页。
+对外统一成**条目偏移当游标**，各平台自己换算。别把这几种语义漏到接口外面去，不然前端要写好几套翻页。
 
 ### 接口会死
 
@@ -138,6 +166,7 @@ GET https://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=<0 基>&rn=<n>&type=
 musicserver.haitangw.cc             APP_UPGRADE_REQUIRED
 c.wwwweb.top/music/url              410
 Meting 公共实例                     不通
+fcg_ucc_getcdinfo_byids_cp.fcg      check privacy error，改 u.y.qq.com 的 uniform_get_Dissinfo
 ```
 
 所以每个平台的上游地址都要能单独换掉，不要写死在调用链里。
@@ -151,7 +180,7 @@ Meting 公共实例                     不通
 ```go
 // Chart 是一家平台的榜单。
 type Chart interface {
-    Name() string                              // kuwo / kugou / migu / netease
+    Name() string                              // kuwo / kugou / migu / netease / qq
     Sections() []Section                       // 这家有哪几个榜
     List(ctx context.Context, s Section, cursor int) ([]Candidate, int, error)
 }
@@ -172,5 +201,5 @@ type Section struct {
 ## 五、还没做的
 
 - 发现页本身（接口调研到此为止）；
-- 歌单（不是榜单）：网易云与酷我的歌单广场能拿，酷狗的歌单列表从部分出口被 `Access Deny`；
+- 歌单（不是榜单）：网易云与酷我的歌单广场能拿，QQ 的歌单接口换过通道，酷狗的歌单列表从部分出口被 `Access Deny`；
 - 咪咕的发现：接口全线不通，不做。

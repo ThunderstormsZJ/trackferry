@@ -1022,7 +1022,7 @@ button.quality { cursor: pointer; } button.quality:hover { color: var(--ink2); b
 .bd-plats button[aria-pressed=true] { color: var(--ink); font-weight: 560; }
 /* The names share one line: the more there are, the smaller they get. */
 .bd-head { container-type: inline-size; }
-.bd-charts { display: flex; gap: .5em; margin: 6px 0 0 -.05em; overflow-x: auto; scrollbar-width: none; font-size: clamp(30px, calc(100cqi / var(--w, 14)), 92px); line-height: 1.12; } .bd-charts::-webkit-scrollbar { display: none; }
+.bd-charts { display: flex; gap: .5em; margin: calc(6px - .32em) 0 0 -.05em; padding-top: .32em; overflow-x: auto; scrollbar-width: none; font-size: clamp(30px, calc(100cqi / var(--w, 14)), 92px); line-height: 1.12; } .bd-charts::-webkit-scrollbar { display: none; }
 .bd-charts button { flex: none; position: relative; padding: 0 0 .06em; border: 0; background: none; font-weight: 720; letter-spacing: -.045em; color: rgb(246 243 236 / .16); transition: color .3s; }
 .bd-charts button:hover { color: rgb(246 243 236 / .42); } .bd-charts button[aria-pressed=true] { color: var(--ink); }
 .bd-charts sup { position: relative; top: -1.6em; margin-left: .25em; padding: 0 .45em; border-radius: 99px; font-size: max(12px, .17em); font-weight: 600; letter-spacing: 0; line-height: 1.7; vertical-align: baseline; color: #1a1204; background: rgb(var(--mk)); }

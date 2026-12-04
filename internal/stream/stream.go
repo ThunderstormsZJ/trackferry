@@ -159,12 +159,13 @@ func (h *Handle) First() (Fetch, int) {
 }
 
 type item struct {
-	h     *Handle
-	path  string // file on disk, or
-	open  Opener // remote audio, or
-	data  []byte // in-memory audio
-	ctype string
-	name  string
+	h         *Handle
+	path      string // file on disk, or
+	open      Opener // remote audio, or
+	data      []byte // in-memory audio
+	ctype     string
+	name      string
+	fixedType bool
 	// The rest of a song: head, then the source from off; total is the length of both.
 	head       []byte
 	off, total int64
@@ -317,6 +318,18 @@ type Opener func(ctx context.Context, rng string) (*http.Response, error)
 // Proxy registers remote MP3 audio, fetched on demand. The speaker never sees its address.
 func (s *Server) Proxy(open Opener, label string, d time.Duration) (*Handle, error) {
 	return s.register(proxied(open, label, d), ".mp3")
+}
+
+// CastFormat reports whether a media URL and its advertised content type can be formed.
+func CastFormat(format string) bool { return audioTypes["."+format] != "" }
+
+// ProxyFormat registers a known representation for receivers that require it before fetching.
+func (s *Server) ProxyFormat(open Opener, label string, d time.Duration, format string) (*Handle, error) {
+	ext := "." + format
+	it := proxied(open, label, d)
+	it.ctype = audioTypes[ext]
+	it.fixedType = true
+	return s.register(it, ext)
 }
 
 func proxied(open Opener, label string, d time.Duration) *item {
@@ -592,6 +605,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, it *item) {
 		return
 	}
 	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !it.fixedType && strings.HasPrefix(strings.ToLower(ct), "audio/") {
+		w.Header().Set("Content-Type", ct)
+	}
 	for _, k := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
 		if v := resp.Header.Get(k); v != "" {
 			w.Header().Set(k, v)

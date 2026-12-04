@@ -76,8 +76,18 @@ type Request struct {
 	// Handoff must stop its own stream if playback cannot be confirmed.
 	Handoff bool
 	// Ended is called once the run is over; optional.
-	Ended func(End)
+	Ended         func(End)
+	PlaybackEvent func(PlaybackEvent)
+	Progress      func(positionMS int64, finished bool)
 }
+
+type PlaybackEvent string
+
+const (
+	PlaybackConfirmed PlaybackEvent = "confirmed"
+	PlaybackFinished  PlaybackEvent = "finished"
+	PlaybackFailed    PlaybackEvent = "failed"
+)
 
 // Timing tunes the loop; tests shorten it.
 type Timing struct {
@@ -417,8 +427,12 @@ func (r *runner) publishClock() {
 	if !r.held && !r.elapsedAt.IsZero() {
 		elapsed += max(0, r.e.now().Sub(r.elapsedAt))
 	}
+	ours := p.Playing() && !r.foreign(*p)
 	r.req.Trace.Player(live.Player{Status: p.Status, Position: p.Position, Duration: p.Duration, Volume: p.Volume,
-		Ours: p.Playing() && !r.foreign(*p), Held: r.held, Elapsed: elapsed.Milliseconds(), Phase: r.phase, Seek: r.req.Track.Seekable})
+		Ours: ours, Held: r.held, Elapsed: elapsed.Milliseconds(), Phase: r.phase, Seek: r.req.Track.Seekable})
+	if r.req.Progress != nil && !r.foreign(*p) && (ours && r.phase == "playing" || r.phase == "paused") {
+		r.req.Progress(elapsed.Milliseconds(), false)
+	}
 }
 
 func describe(err error) string {
@@ -467,6 +481,11 @@ func (e *Engine) sleep(ctx context.Context, d time.Duration) error {
 func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRun, released <-chan struct{}, heard <-chan Heard, hands <-chan struct{}, seeks <-chan seek, superseded func() bool, letGo func()) (how End) {
 	r := &runner{e: e, ctx: ctx, req: req, run: run, start: time.UnixMilli(run.StartedMS), elapsed: req.StartAt}
 	defer r.settle()
+	report := func(event PlaybackEvent) {
+		if req.PlaybackEvent != nil {
+			req.PlaybackEvent(event)
+		}
+	}
 	finish := func(outcome, detail string) {
 		r.mu.Lock()
 		run.Outcome, run.Detail, run.FinishedMS = outcome, detail, e.now().UnixMilli()
@@ -475,6 +494,9 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 		r.settle()
 		if outcome != store.OutcomeConfirmed && outcome != store.OutcomeFetched {
 			req.Trace.Done("")
+		}
+		if outcome == store.OutcomeFailed {
+			report(PlaybackFailed)
 		}
 		e.log.Info("接管　结束", "种类", req.Kind, "结果", outcome,
 			"用时ms", run.FinishedMS-run.StartedMS, "说明", detail)
@@ -580,6 +602,7 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 
 	// 3. Push our stream.
 	confirmed := false
+	reportedStart := false
 	if req.Handoff {
 		defer func() {
 			if !confirmed || context.Cause(ctx) == errHandoff {
@@ -732,6 +755,10 @@ guard:
 			e.setWatching(dev, heard, true) // buttons work from here on
 			r.step(StepConfirmed, true, fmt.Sprintf("播放中，进度 %d ms", p.Position))
 			restore()
+			if req.StartAt == 0 && !reportedStart {
+				reportedStart = true
+				report(PlaybackConfirmed)
+			}
 		}
 	}
 	restore()
@@ -748,10 +775,17 @@ guard:
 		if left {
 			return EndOther
 		}
+		report(PlaybackFailed)
 		return EndUnplayed
 	}
 	e.setWatching(dev, heard, true)
 	how = r.watch(fetchedAt, heard, seeks)
+	if how == EndPlayed {
+		report(PlaybackFinished)
+		if r.req.Progress != nil {
+			r.req.Progress(r.req.Track.Length.Milliseconds(), true)
+		}
+	}
 	req.Trace.Done("")
 	return how
 }

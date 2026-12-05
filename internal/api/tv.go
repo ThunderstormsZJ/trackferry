@@ -278,7 +278,7 @@ func (s *Server) tvQueue(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only")); !ok {
+		if name, songs, ok = s.collectSongs(w, r, q.Get("source"), q.Get("id"), q.Get("name"), picks, q.Get("only"), q.Get("order")); !ok {
 			return
 		}
 	}

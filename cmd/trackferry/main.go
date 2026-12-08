@@ -120,7 +120,7 @@ const cacheMount = "/cache/trackferry"
 // 没设时退回 Docker 的老约定 /cache/trackferry；两处都没有就返回空，
 // 界面上那一项自然不出现（acquire 只列已挂载的位置）。
 func acquireCachePlace(dataDir string) (root, label, says string) {
-	if d := strings.TrimSpace(os.Getenv("TRACKFERRY_CACHE_DIR")); d != "" && isDir(d) {
+	if d := cacheDirSetting(dataDir); d != "" {
 		if filepath.Clean(d) == filepath.Clean(dataDir) {
 			return "", "", "" // 就是数据目录那块盘，别和下面那一项重复
 		}
@@ -132,6 +132,32 @@ func acquireCachePlace(dataDir string) (root, label, says string) {
 			"挂给缓存的那块盘里的 trackferry/downloads，不占缓存上限，也不会被清理"
 	}
 	return "", "", ""
+}
+
+// cacheDirSetting 是应用设置里选的缓存目录，没有或不可用时是空串。
+//
+// 两个来源，任一可用即可：
+//  1. TRACKFERRY_CACHE_DIR：Docker 在 compose 里设的，或 fpk 启动脚本 export 的；
+//  2. 数据目录旁边的 cache_dir 文件：飞牛的应用设置把选的目录写在这里。
+//
+// 第二个来源是必须的：飞牛装完后不保证 cmd/ 还在（安装、改设置那会儿才临时跑一次
+// 脚本），光靠脚本 export，抢先更新或者应用中心自己拉起进程时就传不进来。
+// 程序自己读这个文件，装完立刻生效，不用重装应用包。
+func cacheDirSetting(dataDir string) string {
+	if d := strings.TrimSpace(os.Getenv("TRACKFERRY_CACHE_DIR")); d != "" && isDir(d) {
+		return d
+	}
+	// dataDir 是 <应用数据目录>/data，设置文件就在它的上一级。
+	for _, name := range []string{"cache_dir", "cache-dir"} {
+		b, err := os.ReadFile(filepath.Join(filepath.Dir(dataDir), name))
+		if err != nil {
+			continue
+		}
+		if d := strings.TrimSpace(string(b)); d != "" && isDir(d) {
+			return d
+		}
+	}
+	return ""
 }
 
 func isDir(p string) bool {

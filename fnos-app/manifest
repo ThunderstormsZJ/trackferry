@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.19.2：修复飞牛升级安装后修改不生效（升级完没有重启服务）；加固「下载入库」识别缓存目录，并把判定结果写进运行日志。
+changelog=1.19.2：修复飞牛安装后「下载入库」看不到应用设置里选的缓存目录（改为程序自己读设置文件，换二进制即生效，不用重装应用包）；修复升级安装后修改不生效（升级完没有重启服务）。

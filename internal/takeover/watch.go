@@ -37,6 +37,7 @@ const startLag = 500 * time.Millisecond
 // run on the speaker cancels the watch (and owns the speaker).
 func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan seek) (how End) {
 	e, t := r.e, r.req.Track
+	dev := r.req.DeviceID
 	tm := e.timing
 	cutIn := tm.CutIn
 	if cutIn <= 0 {
@@ -75,6 +76,7 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		silently    bool // waiting for a button to take effect, not for someone talking
 		soon        bool // look at the speaker at once
 		deaf        bool // paused by a button; a speaker that still claims to play is not believed
+		hold        bool // the listener asked for quiet; keep the speaker silent until resume
 		byUser      bool // the listener wants quiet
 		cut         bool // and only a new push brings it back
 		yield       bool // Xiao AI was asked to play something
@@ -86,6 +88,8 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 		lastPos     = int64(-1) // where the speaker said it was, last time
 		moved       bool        // its position was seen moving: it reports one worth believing
 		still       int         // readings in a row at the same position
+		lastHalt    time.Time   // when hold last silenced a speaker playing on its own
+		lastVolume  time.Time   // when hold last put the listener's volume back
 	)
 	pause := func(when time.Time) {
 		if !sounding {
@@ -302,7 +306,7 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 	defer timer.Stop()
 	r.phase = phasePlaying
 	for {
-		close := !talkedUntil.IsZero() || (!sounding && e.now().Sub(pausedAt) < 20*time.Second)
+		close := hold || !talkedUntil.IsZero() || (!sounding && e.now().Sub(pausedAt) < 20*time.Second)
 		if close {
 			timer.Reset(tm.LookClose)
 		} else {
@@ -364,19 +368,56 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 				over(StepStopped, "说了停止")
 				return
 			case h.Control == "pause", h.Stop:
-				byUser, talkedUntil = true, time.Time{}
+				byUser, talkedUntil, hold = true, time.Time{}, true
 				cut = cut || h.Cut
-				if h.Button && !h.Cut {
-					deaf = true
-					if sounding {
-						pause(e.now())
-						r.phase, r.elapsed, r.held = phasePaused, base, true
-						r.elapsedAt = e.now()
-						r.step(StepPaused, true, "按了暂停")
+				deaf, soon = true, true
+				r.holding = true
+				// Keep the volume the listener had. A native source may report its own low
+				// volume; it must not become the volume the next song comes back to.
+				desired := e.volume(dev)
+				if r.player != nil && r.player.Volume > desired {
+					desired = r.player.Volume
+				}
+				if desired <= 0 {
+					desired = r.volume
+				}
+				if desired > 0 {
+					r.volume = desired
+					e.know(dev, desired)
+					if v, ok, err := e.st.PendingVolume(r.ctx, dev); err == nil && ok && v != desired {
+						e.st.ChangePendingVolume(r.ctx, dev, desired)
 					}
 				}
+				if sounding {
+					pause(e.now())
+					r.phase, r.elapsed, r.held = phasePaused, base, true
+					r.elapsedAt = e.now()
+					detail := "暂停"
+					if h.Button {
+						detail = "按了暂停"
+					}
+					r.step(StepPaused, true, detail)
+				}
+				// Some models (LX01 among them) keep Xiao AI's own queue behind a pushed URL.
+				// A paused song is pushed again from where it stopped, never resumed natively.
+				if !xiaomi.UsesMusicAPI(r.req.Hardware) {
+					setCut(true)
+				}
 			case h.Control == "resume":
-				byUser, deaf = false, false
+				byUser, deaf, hold = false, false, false
+				r.holding = false
+				soon = true
+				resumeVolume := e.volume(dev)
+				if resumeVolume <= 0 {
+					resumeVolume = r.volume
+				}
+				if resumeVolume > 0 {
+					e.sp.SetVolume(r.ctx, dev, resumeVolume)
+					e.know(dev, resumeVolume)
+					if v, ok, err := e.st.PendingVolume(r.ctx, dev); err == nil && ok && v != resumeVolume {
+						e.st.ChangePendingVolume(r.ctx, dev, resumeVolume)
+					}
+				}
 				if cut {
 					setCut(false)
 					if !again() && r.ctx.Err() == nil {
@@ -418,6 +459,31 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 			continue
 		}
 		now := e.now()
+		// A held speaker must stay quiet. Some models keep Xiao AI's own queue behind a
+		// pushed URL and start it as soon as that URL is paused, so silence it again.
+		if hold {
+			desired := e.volume(dev)
+			if desired <= 0 {
+				desired = r.volume
+			}
+			if p.Playing() && now.Sub(lastHalt) > 700*time.Millisecond {
+				setCut(true)
+				e.halt(r.ctx, dev)
+				lastHalt = now
+			}
+			// A native source may lower the volume to its own level. Put the listener's
+			// back, and keep the pending restore at it too.
+			if desired > 0 && p.Volume > 0 && p.Volume != desired && now.Sub(lastVolume) > 800*time.Millisecond {
+				e.sp.SetVolume(r.ctx, dev, desired)
+				e.know(dev, desired)
+				lastVolume = now
+			}
+			if desired > 0 {
+				if v, ok, err := e.st.PendingVolume(r.ctx, dev); err == nil && ok && v != desired {
+					e.st.ChangePendingVolume(r.ctx, dev, desired)
+				}
+			}
+		}
 		lost := track.Lost != nil && track.Lost()
 		// Xiao AI's voice can read as "playing" too; a speaker that hung up is not playing ours.
 		ours := p.Playing() && !r.foreign(p) && !(lost && (talking || !sounding))
@@ -438,6 +504,9 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 			if !p.Playing() {
 				deaf = false // it did pause; from here on its word counts again
 			}
+		}
+		if hold {
+			ours = false // a paused song never continues by itself
 		}
 		switch {
 		case ours:
@@ -502,6 +571,9 @@ func (r *runner) watch(fetchedAt time.Time, heard <-chan Heard, seeks <-chan see
 				return
 			case byUser || talkedUntil.IsZero():
 				if now.Sub(pausedAt) > maxPause {
+					if v := e.volume(dev); v > 0 {
+						e.sp.SetVolume(r.ctx, dev, v)
+					}
 					over(StepStopped, "停了很久，不再等")
 					return
 				}

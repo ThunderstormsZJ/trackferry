@@ -36,10 +36,14 @@ func (i Intent) Music() bool { return i.Kind != KindNone }
 
 var controls = map[string]string{
 	"暂停": "pause", "暂停播放": "pause", "暂停一下": "pause", "先暂停": "pause",
+	"暂停音乐": "pause", "暂停播放音乐": "pause", "暂停一下音乐": "pause", "先暂停音乐": "pause",
+	"把音乐暂停": "pause", "音乐暂停": "pause", "把歌暂停": "pause",
 	"继续": "resume", "继续播放": "resume", "接着放": "resume", "接着播": "resume",
+	"继续播放音乐": "resume", "继续音乐": "resume", "接着播放音乐": "resume",
 	"下一首": "next", "下一曲": "next", "切歌": "next", "换一首": "next", "换首歌": "next", "换一首歌": "next", "播放下一首": "next",
 	"上一首": "previous", "上一曲": "previous", "播放上一首": "previous",
 	"停止": "stop", "停止播放": "stop", "别放了": "stop", "关闭音乐": "stop", "停止音乐": "stop",
+	"停止音乐播放": "stop", "别放音乐了": "stop",
 }
 
 // Request verbs, longest first so "给我放" wins over "放".

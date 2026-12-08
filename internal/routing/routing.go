@@ -31,6 +31,7 @@ const (
 type Candidate struct {
 	Title      string `json:"title"`
 	Artist     string `json:"artist"`
+	Origin     string `json:"origin,omitempty"`
 	Detail     string `json:"detail,omitempty"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
 	Cover      string `json:"cover,omitempty"`
@@ -51,7 +52,8 @@ type Route struct {
 	Preview    bool     `json:"preview"` // watch-only: nothing was played
 	Decision   string   `json:"decision"`
 	Reason     string   `json:"reason,omitempty"` // why Xiao AI keeps it
-	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease
+	Source     string   `json:"source,omitempty"` // library | kuwo | kugou | migu | netease | subsonic-*
+	Origin     string   `json:"origin,omitempty"` // Subsonic 条目的来源分类标识（如 qq、qishui 等）
 	Title      string   `json:"title,omitempty"`
 	Artist     string   `json:"artist,omitempty"`
 	Path       string   `json:"path,omitempty"`
@@ -335,7 +337,7 @@ func (r *Router) Decide(ctx context.Context, in intent.Intent, query string) *Ro
 
 func (rt *Route) takeOnline(f *online.Found) {
 	c := f.Candidate
-	rt.Decision, rt.Source, rt.Title, rt.Artist, rt.found, rt.Online = Online, c.Source, c.Title, c.Artist, f, c.Key
+	rt.Decision, rt.Source, rt.Origin, rt.Title, rt.Artist, rt.found, rt.Online = Online, c.Source, c.Origin, c.Title, c.Artist, f, c.Key
 	rt.DurationMS = f.Stream.Duration.Milliseconds()
 	// The platform's own picture and album go with it, so every place that shows the song
 	// (此刻, the lock screen, the queue) shows the same cover the list did.
@@ -354,7 +356,7 @@ func layer(o online.Outcome) Layer {
 		if d == "" && c.Restricted {
 			d = "要会员"
 		}
-		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Artist: c.Artist, Detail: d, DurationMS: c.DurationMS})
+		l.Candidates = append(l.Candidates, Candidate{Title: c.Title, Artist: c.Artist, Origin: c.Origin, Detail: d, DurationMS: c.DurationMS, Cover: c.Cover})
 	}
 	return l
 }
@@ -493,13 +495,13 @@ func reason(outs []online.Outcome, restricted bool) string {
 	case restricted:
 		return "曲库没有，线上只有会员或试听版本"
 	case n[online.StateDisabled] == len(outs):
-		return "曲库没有，线上音源都关着"
+		return "曲库没有，在线音源都关着"
 	case n[online.StateMiss] == len(outs):
 		return "曲库和线上都没有这首歌"
 	case n[online.StateMiss] > 0:
 		return "曲库没有，线上没找到（有音源没答上来）"
 	}
-	return "曲库没有，线上音源都没答上来"
+	return "曲库没有，在线音源都没答上来"
 }
 
 func (r *Router) local(rt *Route, in intent.Intent, query string) (bool, []library.Match) {

@@ -40,6 +40,47 @@ type storageView struct {
 		Place    string `json:"place"`
 		CanCache bool   `json:"can_cache"`
 	} `json:"transcode"`
+	// SongsPlace is where kept songs go: "cache" on the disk mounted for it, or "data".
+	SongsPlace struct {
+		Place    string `json:"place"`
+		CanCache bool   `json:"can_cache"`
+	} `json:"songs_place"`
+}
+
+// SettingSongsPlace keeps where kept songs go: "data" keeps them in the data folder even when
+// a disk is mounted for the cache; anything else uses that disk when it is there.
+const SettingSongsPlace = "cache.songs_place"
+
+// storageSongs moves where kept songs go; what was kept is dropped and kept again as heard.
+func (s *Server) storageSongs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Place string `json:"place"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if req.Place != "data" && req.Place != "cache" || s.Cache == nil {
+		writeError(w, http.StatusBadRequest, "bad_place", "只能放在数据目录或缓存盘")
+		return
+	}
+	if req.Place == "cache" && s.SongsCache == "" {
+		writeError(w, http.StatusBadRequest, "no_cache_disk", "没有挂载缓存盘：给容器挂一个目录到 /cache，重启后再选")
+		return
+	}
+	mount := ""
+	if req.Place == "cache" {
+		mount = s.SongsCache
+	}
+	if err := s.Cache.Move(mount); err != nil {
+		writeError(w, http.StatusConflict, "cannot_write", cache.Reason(err)+"，没有换")
+		return
+	}
+	if err := s.Store.SetSetting(r.Context(), SettingSongsPlace, req.Place); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.Log.Info("缓存　听过的歌换了地方，原来存的已删", "位置", req.Place)
+	s.storage(w, r)
 }
 
 // SettingTranscode keeps where the converted copies go: "cache" for the disk mounted for the
@@ -104,6 +145,10 @@ func (s *Server) storage(w http.ResponseWriter, _ *http.Request) {
 		v.Used = v.Songs.Bytes
 	}
 	v.Transcode.Place, v.Transcode.CanCache = s.transcodePlace(), s.TranscodeCache != ""
+	v.SongsPlace.Place, v.SongsPlace.CanCache = "data", s.SongsCache != ""
+	if v.Songs != nil && v.Songs.Mounted {
+		v.SongsPlace.Place = "cache"
+	}
 	v.Parts = []spaceView{}
 	for _, p := range s.Spaces {
 		pv := spaceView{Kind: p.Kind, Path: p.Path, Clearable: p.Kind != "db"}

@@ -27,6 +27,7 @@ import (
 	"trackferry/internal/tv"
 	"unicode/utf8"
 
+	"trackferry/internal/acquire"
 	"trackferry/internal/aimode"
 	"trackferry/internal/api"
 	"trackferry/internal/auth"
@@ -117,10 +118,11 @@ func isDir(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// openCache uses the mounted folder if it can be written, else the data folder.
-func openCache(data string, on bool, log *slog.Logger) (*cache.Cache, error) {
+// openCache uses the mounted folder if it can be written and was not set aside for the data
+// folder (place "data"), else the data folder.
+func openCache(data string, on bool, place string, log *slog.Logger) (*cache.Cache, error) {
 	dir := filepath.Join(data, "cache")
-	if isDir(filepath.Dir(cacheMount)) {
+	if isDir(filepath.Dir(cacheMount)) && place != "data" {
 		c, err := cache.Open(dir, cacheMount, on, log)
 		if err == nil {
 			return c, nil
@@ -479,8 +481,38 @@ func serve() error {
 		log.Warn("Subsonic　服务器列表读不出来，按没加过处理")
 	}
 	shelf.Online = sources
+	shelf.Origins = servers
 	shelf.Netease, shelf.Charts = netease, &online.ChartReader{Client: client, Netease: netease}
 	shelf.Catalog = &online.Catalog{Online: sources, Kuwo: &online.KuwoCatalog{Client: client}, Netease: netease}
+	acq := acquire.New("", st, lib, sources, servers, log)
+	// 下载存到哪，只在 compose.yaml 已有的挂载里挑，在“设置 → 下载入库”里选；没挂载的不列出来。
+	acq.Places = []acquire.Place{
+		{ID: "music", Label: "音乐文件夹", Root: cfg.MusicDir, Says: "挂成曲库的音乐文件夹，存进去的歌 TrackFerry 自己的曲库也能扫到", Default: true,
+			ReadOnlyFix: "compose.yaml 里这一行挂载末尾是 :ro（只读），去掉 :ro 后重新启动；写进去的文件属主跟 PUID / PGID 走"},
+		{ID: "cache", Label: "缓存盘", Root: filepath.Join(cacheMount, "downloads"), Says: "挂给缓存的那块盘里的 trackferry/downloads，不占缓存上限，也不会被清理", Make: true},
+		{ID: "data", Label: "数据目录", Root: filepath.Join(cfg.DataDir, "downloads"), Says: "data/downloads，和数据库在同一块盘；要让曲库服务器扫到，得把这个文件夹也加进它的媒体库", Make: true},
+	}
+	acq.OnImportedFavorites = func(c context.Context, trackID int64, targets []string) error {
+		res, werr := shelf.WriteFavorites(c, lists.Song{Track: trackID}, true, targets)
+		if werr != nil {
+			return werr
+		}
+		_, _, failed := lists.WriteCounts(res)
+		if len(failed) > 0 {
+			return fmt.Errorf("%s 收藏未更新", strings.Join(failed, "、"))
+		}
+		return nil
+	}
+	acq.OnImportedPlaylists = func(c context.Context, trackID int64, playlistIDs []string) error {
+		res := shelf.WritePlaylists(c, lists.Song{Track: trackID}, playlistIDs, true)
+		_, _, failed := lists.WriteCounts(res)
+		if len(failed) > 0 {
+			return fmt.Errorf("%s 歌单未写入", strings.Join(failed, "、"))
+		}
+		return nil
+	}
+	acq.Start(ctx)
+	shelf.Acquire = acq
 	pushes := &hooks.Service{File: filepath.Join(private, "hooks.json"), Log: log}
 	if err := pushes.Load(); err != nil {
 		log.Warn("推送　私有配置无法读取")
@@ -493,7 +525,12 @@ func serve() error {
 	filler := fill.New(lib, st, sources, log)
 	go filler.Run(ctx)
 	router.LoadSettings(ctx, st)
-	kept, err := openCache(cfg.DataDir, keepSongs, log)
+	songsCache := ""
+	if isDir(filepath.Dir(cacheMount)) {
+		songsCache = cacheMount
+	}
+	songsPlace, _ := st.Setting(ctx, api.SettingSongsPlace)
+	kept, err := openCache(cfg.DataDir, keepSongs, songsPlace, log)
 	if err != nil {
 		log.Warn("缓存　打不开，这次不用", "原因", err)
 	} else {
@@ -700,7 +737,7 @@ func serve() error {
 	options := api.Options{
 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, Router: router, Lists: shelf, Subsonic: servers, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsCache: songsCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()
@@ -718,7 +755,7 @@ func serve() error {
 			},
 			Prepare: func(ctx context.Context, ref tv.Ref) (cast.Media, error) {
 				if streams.Ready() != nil {
-					return cast.Media{}, errors.New("还没设置 TRACKFERRY_URL，设备取不到歌")
+					return cast.Media{}, errors.New("还没填取歌地址（设置 → 小爱音箱 → 取歌地址），设备取不到歌")
 				}
 				if ref.ID > 0 {
 					t, ok := lib.Track(ref.ID)

@@ -223,7 +223,9 @@ func (d *Dispatcher) create(ctx context.Context, dev, name string, add bool) (st
 			d.mu.Unlock()
 			if !ok {
 				said += "，没听出要加哪首歌"
-			} else if _, err := d.PutPlaylist(ctx, p.ID, last.song(), true); err != nil {
+			} else if _, err := d.PutPlaylist(ctx, p.ID, last.song(), true); errors.Is(err, lists.ErrQueued) {
+				said += "，正在下载并加入歌单"
+			} else if err != nil {
 				return said + "：" + err.Error(), said + "，这首歌没能加入"
 			} else {
 				said += "，并把这首加进去了"
@@ -249,7 +251,9 @@ func resultDetails(results []lists.WriteTarget) string {
 	details := make([]string, 0, len(results))
 	for _, result := range results {
 		text := "已更新"
-		if !result.OK() {
+		if result.Status == "queued" && result.Message != "" {
+			text = result.Message
+		} else if !result.OK() {
 			text = result.Message
 		}
 		details = append(details, result.Name+"："+text)

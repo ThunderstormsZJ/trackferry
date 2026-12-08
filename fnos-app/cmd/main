@@ -393,6 +393,10 @@ start() {
     # 能检查有没有新版本，但安装归应用中心：设 TRACKFERRY_PACKAGED，程序就不会去下载替换自己，
     # 除非用户在设置页打开了「抢先更新」。
     export TRACKFERRY_PACKAGED=1
+    if [ -f "${CACHE_SETTING}" ]; then
+        CACHE_ROOT="$(norm_dir "$(cat "${CACHE_SETTING}" 2>/dev/null)")"
+        [ -z "${CACHE_ROOT}" ] || [ ! -d "${CACHE_ROOT}" ] || export TRACKFERRY_CACHE_DIR="${CACHE_ROOT}"
+    fi
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"
     export TRIM_PKGVAR TRIM_APPDEST

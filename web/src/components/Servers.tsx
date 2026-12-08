@@ -262,25 +262,35 @@ function Seg({ label, on, busy, onPick }: { label: string; on: boolean; busy: bo
 type Probe = { state: 'idle' } | { state: 'asking'; at: number } | { state: 'done'; report: ServerReport; shown: number };
 
 /** Adds a server or changes one: tried as it is typed, added only once it answers. */
-/** 把选的图裁成正方形、缩到 96×96，转成 PNG；太大就改存 JPEG。 */
+/** 把选的图（含 SVG）裁成正方形、缩到 96×96，转成 PNG；太大就改存 JPEG。 */
 async function badgeFrom(file: File): Promise<string> {
-  if (!file.type.startsWith('image/')) throw new Error('要选一张图片');
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error('这张图读不出来，换一张试试')); i.src = url; });
-    const side = Math.min(img.naturalWidth, img.naturalHeight);
-    if (!side) throw new Error('这张图读不出来，换一张试试');
-    const c = document.createElement('canvas');
-    c.width = c.height = 96;
-    const g = c.getContext('2d')!;
-    g.imageSmoothingQuality = 'high';
-    g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 96, 96);
-    let out = c.toDataURL('image/png');
-    if (out.length > 40000) out = c.toDataURL('image/jpeg', .88);
-    return out;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const isSVG = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
+  if (!file.type.startsWith('image/') && !isSVG) throw new Error('要选一张图片');
+  // 用 data URL 而不是 blob URL，避免被 CSP 的 img-src 'self' data: 拦截
+  const url = await new Promise<string>((ok, bad) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result || ''));
+    r.onerror = () => bad(new Error('这张图读不出来，换一张试试'));
+    r.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((ok, bad) => {
+    const i = new Image();
+    i.onload = () => ok(i);
+    i.onerror = () => bad(new Error('这张图读不出来，换一张试试'));
+    i.src = url;
+  });
+  const w = img.naturalWidth || (isSVG ? 96 : 0);
+  const h = img.naturalHeight || (isSVG ? 96 : 0);
+  const side = Math.min(w, h);
+  if (!side) throw new Error('这张图读不出来，换一张试试');
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d')!;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 96, 96);
+  let out = c.toDataURL('image/png');
+  if (out.length > 40000) out = c.toDataURL('image/jpeg', .88);
+  return out;
 }
 
 /** 服务器徽标，点一下换成自己的图；换过的可以还原成服务器软件的徽标。 */
@@ -300,7 +310,7 @@ function BadgePicker({ server, busy, onPick }: { server: MusicServer; busy: bool
       </button>
       {server.badge && <button type="button" className="link srv-badge-reset" disabled={busy} onClick={() => onPick('')}>还原</button>}
       {err && <small className="bad" role="alert">{err}</small>}
-      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} />
+      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ''; }} />
     </span>
   );
 }

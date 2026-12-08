@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.19.0
+version=1.19.1
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.19.0：支持从已接入的标准 Subsonic 服务器同步歌曲到本机曲库（写入标签、封面与歌词并自动扫描），支持收藏与歌单联动同步；Subsonic 服务器支持自定义角标、OpenSubsonic 歌词与多歌手，以及独立缓存与格式设置；电视端补齐长按歌曲菜单、同步到曲库与「跟随显示」热评/全屏歌词；优化预载、榜单分段条与 Subsonic 请求缓存，修复多项图标、歌单与同步问题。
+changelog=1.19.1：修复飞牛安装时「下载入库」看不到应用设置里选的缓存目录；修复 Subsonic 服务器换角标总是提示「这张图读不出来」，现在也支持 SVG（自动转成 PNG 再存）。

@@ -113,6 +113,27 @@ const dataMount = "/data"
 // has no /cache, so the folder above exists only then.
 const cacheMount = "/cache/trackferry"
 
+// acquireCachePlace 说「缓存盘」这一项指向哪里，返回空的 root 就表示不列这一项。
+//
+// 优先用 TRACKFERRY_CACHE_DIR：飞牛包是软链实现缓存目录的，程序眼里路径没变，
+// 但下载入库要让人看见这块盘，所以包脚本把应用设置里选的目录显式传进来。
+// 没设时退回 Docker 的老约定 /cache/trackferry；两处都没有就返回空，
+// 界面上那一项自然不出现（acquire 只列已挂载的位置）。
+func acquireCachePlace(dataDir string) (root, label, says string) {
+	if d := strings.TrimSpace(os.Getenv("TRACKFERRY_CACHE_DIR")); d != "" && isDir(d) {
+		if filepath.Clean(d) == filepath.Clean(dataDir) {
+			return "", "", "" // 就是数据目录那块盘，别和下面那一项重复
+		}
+		return filepath.Join(d, "downloads"), "缓存目录",
+			"应用设置里选的缓存目录下的 downloads，不占缓存上限，也不会被清理"
+	}
+	if isDir(filepath.Dir(cacheMount)) {
+		return filepath.Join(cacheMount, "downloads"), "缓存盘",
+			"挂给缓存的那块盘里的 trackferry/downloads，不占缓存上限，也不会被清理"
+	}
+	return "", "", ""
+}
+
 func isDir(p string) bool {
 	fi, err := os.Lstat(p)
 	return err == nil && fi.IsDir()
@@ -485,11 +506,12 @@ func serve() error {
 	shelf.Netease, shelf.Charts = netease, &online.ChartReader{Client: client, Netease: netease}
 	shelf.Catalog = &online.Catalog{Online: sources, Kuwo: &online.KuwoCatalog{Client: client}, Netease: netease}
 	acq := acquire.New("", st, lib, sources, servers, log)
-	// 下载存到哪，只在 compose.yaml 已有的挂载里挑，在“设置 → 下载入库”里选；没挂载的不列出来。
+	// 下载存到哪：优先识别应用设置里配置的缓存目录（含飞牛软链）或 Docker 已有挂载；没挂载的不列出来。
+	cacheRoot, cacheLabel, cacheSays := acquireCachePlace(cfg.DataDir)
 	acq.Places = []acquire.Place{
 		{ID: "music", Label: "音乐文件夹", Root: cfg.MusicDir, Says: "挂成曲库的音乐文件夹，存进去的歌 TrackFerry 自己的曲库也能扫到", Default: true,
 			ReadOnlyFix: "compose.yaml 里这一行挂载末尾是 :ro（只读），去掉 :ro 后重新启动；写进去的文件属主跟 PUID / PGID 走"},
-		{ID: "cache", Label: "缓存盘", Root: filepath.Join(cacheMount, "downloads"), Says: "挂给缓存的那块盘里的 trackferry/downloads，不占缓存上限，也不会被清理", Make: true},
+		{ID: "cache", Label: cacheLabel, Root: cacheRoot, Says: cacheSays, Make: true},
 		{ID: "data", Label: "数据目录", Root: filepath.Join(cfg.DataDir, "downloads"), Says: "data/downloads，和数据库在同一块盘；要让曲库服务器扫到，得把这个文件夹也加进它的媒体库", Make: true},
 	}
 	acq.OnImportedFavorites = func(c context.Context, trackID int64, targets []string) error {

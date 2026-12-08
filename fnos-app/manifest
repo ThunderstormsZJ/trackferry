@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.19.1
+version=1.19.2
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.19.1：修复飞牛安装时「下载入库」看不到应用设置里选的缓存目录；修复 Subsonic 服务器换角标总是提示「这张图读不出来」，现在也支持 SVG（自动转成 PNG 再存）。
+changelog=1.19.2：修复飞牛升级安装后修改不生效（升级完没有重启服务）；加固「下载入库」识别缓存目录，并把判定结果写进运行日志。

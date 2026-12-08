@@ -306,7 +306,7 @@ func (c *client) songs(ctx context.Context, page, size int) (songPage, error) {
 	return out, err
 }
 
-// recentSongs 按入库时间倒序读取最新曲目，用于下载入库后的快速增量定位。
+// recentSongs 按入库时间倒序读取最新曲目，用于转存后的快速增量定位。
 func (c *client) recentSongs(ctx context.Context, size int) (songPage, error) {
 	var out songPage
 	err := c.call(ctx, http.MethodGet, "/track/list", url.Values{"page": {"1"}, "size": {strconv.Itoa(size)}, "sort": {"createdAt,desc"}}, nil, &out)

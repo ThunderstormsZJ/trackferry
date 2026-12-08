@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, type CacheStatus, type FillStatus, type Quality, type SourceHealth } from '../api';
 import { clock } from '../copy';
-import { Pick } from './Pick';
 import { size } from './Storage';
 import { openSetting, Setting, WavesIcon, type Light } from './Setting';
 import { Netease } from './Netease';
@@ -59,15 +58,22 @@ export function Sources({ onLight }: { onLight: (l: Light) => void }) {
           <div><b>补全封面和歌词</b><small>{fill.on
             ? `到开着的平台上找同一首的封面和歌词${fill.running ? `，正在找，还剩 ${fill.left.toLocaleString('zh-CN')} 张专辑` : fill.missing ? `，还有 ${fill.missing.toLocaleString('zh-CN')} 首没有封面` : '，曲库都有封面了'}`
             : '关着：缺的封面显示占位图'}</small></div>
-          <Pick label="补全封面和歌词" value={fill.on ? 'on' : 'off'} onPick={async (v) => {
-            try { setFill((await api.setFill(v === 'on')).fill); } catch (e) { setError((e as ApiError).message); }
-          }} choices={[{ value: 'on', label: '开' }, { value: 'off', label: '关' }]} />
+          <label className="switch"><input type="checkbox" role="switch" checked={fill.on} aria-label="补全封面和歌词" onChange={async (e) => {
+            const on = e.target.checked;
+            try { setFill((await api.setFill(on)).fill); } catch (err) { setError((err as ApiError).message); }
+          }} /><span /></label>
         </div>
       )}
       {cache && (
         <div className="kept">
-          <div><b>听过的歌留一份</b><small>{cache.on ? <>已存 <span className="num">{cache.songs}</span> 首，{size(cache.bytes)}{cache.fallback ? '；缓存盘写不进去，暂放在数据目录' : ''}</> : '关着：每次都从线上取'}</small></div>
+          <div><b>听过的歌留一份</b><small>{cache.on ? <>已存 <span className="num">{cache.songs}</span> 首，{size(cache.bytes)}{cache.fallback ? '；选的位置写不进去，暂放在另一处' : ''}</> : '关着：每次都从线上取'}</small></div>
+          <span className="kept-acts">
           <button className="btn btn-small btn-quiet" onClick={() => { openSetting('storage'); requestAnimationFrame(() => document.getElementById('set-storage')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}>去看看</button>
+          <label className="switch"><input type="checkbox" role="switch" checked={cache.on} aria-label="听过的歌留一份" onChange={async (e) => {
+            const on = e.target.checked;
+            try { setCache(await api.setCacheSongs(on)); } catch (err) { setError((err as ApiError).message); }
+          }} /><span /></label>
+          </span>
         </div>
       )}
       {error && <p className="field-error">{error}</p>}

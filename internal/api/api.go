@@ -81,14 +81,18 @@ type Options struct {
 	// The two folders the converted copies may go to: in the data folder, and on the disk
 	// mounted for the cache ("" when there is none that can be written).
 	TranscodeData, TranscodeCache string
-	// SongsCache is the folder on the disk mounted for the cache where kept songs can go; "":
-	// none is mounted, they stay in the data folder.
-	SongsCache   string
+	// PackageCache 是飞牛应用设置里选的缓存目录（和数据目录同一处时为空）。
+	PackageCache string
+	// SongsAt 是听过的歌在缓存目录、数据目录各放哪个文件夹（交给 cache.Move，空串是缓存自己的
+	// data/cache）；nil：没有缓存目录，只能放数据目录。
+	SongsAt map[string]string
+	// CacheDisk 是 Docker 挂给缓存的 /cache 那个文件夹，没挂时为空。
+	CacheDisk    string
 	Space        *space.Budget // the one limit every cache shares; nil: none
 	Router       *routing.Router
 	Lists        *lists.Service    // nil: no favourites or playlists
 	Subsonic     *subsonic.Manager // the music servers people added, as online platforms
-	Acquire      *acquire.Service  // Subsonic 下载入库与收藏歌单回写服务；nil 表示未配置
+	Acquire      *acquire.Service  // Subsonic 转存与收藏歌单回写服务；nil 表示未配置
 	MediaServers []MediaServer     // Navidrome, Jellyfin, Emby: servers that can provide the library
 	Feiniu       *feiniu.Manager   // nil: no 飞牛音乐 in this server
 	Netease      *online.Netease   // nil: no 网易云 login

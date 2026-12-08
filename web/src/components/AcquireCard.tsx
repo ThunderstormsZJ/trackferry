@@ -37,7 +37,7 @@ function Choose<T extends string>({ value, busy, onPick, label, choices }: { val
 }
 
 /**
- * 下载入库：把 Subsonic 服务器上找到的歌存进曲库目录，写好标签、封面和歌词，
+ * 转存：把 Subsonic 服务器上找到的歌存进曲库目录，写好标签、封面和歌词，
  * 再通知曲库服务器扫描；收藏和曲库歌单里的在线歌在入库后写回服务器。
  */
 export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
@@ -53,7 +53,7 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
   useEffect(() => { if (overview) onLight(light); }, [overview, light, onLight]);
 
   if (!overview || !status) {
-    return <Setting id="acquire" icon={downloadIcon} title="下载入库" says="把音乐服务器上的歌存进自己的曲库" />;
+    return <Setting id="acquire" icon={downloadIcon} title="转存" says="把音乐服务器上的歌存进自己的曲库" />;
   }
   const { settings, tasks } = overview;
   const failed = tasks.filter((t) => t.status === 'failed').length;
@@ -118,7 +118,7 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
   const shownDir = subdir ?? settings.subdir;
 
   return (
-    <Setting id="acquire" icon={downloadIcon} title="下载入库" light={light} state={state}
+    <Setting id="acquire" icon={downloadIcon} title="转存" light={light} state={state}
       says={status.ready ? `存到 ${status.effective_dir || status.dir}` : '把音乐服务器上的歌存进自己的曲库'}
       actions={status.ready ? <button className="btn" disabled={!!acting} onClick={() => void scan()}>{acting === 'scan' ? <><span className="spinner spinner-tiny" />通知中</> : '扫描曲库'}</button> : undefined}>
 
@@ -139,12 +139,12 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
             );
           })}
         </div>
-        <p className="acq-hint-quiet">位置都来自 compose.yaml 里已有的挂载，不用另加。换位置后，之前存的歌留在原处，曲库照样认得。</p>
+        <p className="acq-hint-quiet">只列出已经有的目录。换位置后，之前转存的歌留在原处，曲库照样认得。</p>
       </section>
 
       <div className="acq-status">
         <div className="acq-stat">
-          <small>从这里下</small>
+          <small>从这里转存</small>
           {status.from?.length ? (
             <span className="acq-targets">{status.from.map((f) => <span key={f.source} className="acq-target" title={f.name}><SourceIcon name={f.source} brand={f.type} />{f.name}</span>)}</span>
           ) : <span className="muted">还没有打开的音乐服务器</span>}
@@ -165,11 +165,11 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
       {!status.ready && status.error && <p className="acq-hint">{status.error}</p>}
 
       <section className="acq-group" aria-labelledby="acq-g1">
-        <h3 id="acq-g1">什么时候下载</h3>
+        <h3 id="acq-g1">什么时候转存</h3>
         <Toggle on={settings.auto_favorite} busy={busy} onChange={(v) => void update({ auto_favorite: v })}
-          title="收藏在线歌时下载入库" says="点红心或对音箱说“收藏这首歌”时一并下载，扫描完点亮曲库服务器上的红心" />
+          title="收藏在线歌时转存" says="点红心或对音箱说“收藏这首歌”时一并转存，扫描完点亮曲库服务器上的红心" />
         <Toggle on={settings.auto_playlist} busy={busy} onChange={(v) => void update({ auto_playlist: v })}
-          title="加入曲库歌单时下载入库" says="在线歌加进曲库服务器的歌单时，先下载入库再写进去" />
+          title="加入曲库歌单时转存" says="在线歌加进曲库服务器的歌单时，先转存再写进去" />
         <Toggle on={settings.auto_scan} busy={busy} onChange={(v) => void update({ auto_scan: v })}
           title="存好后通知曲库扫描" says="关掉后要等曲库服务器自己定时扫描，或在这里手动点“扫描曲库”" />
       </section>
@@ -182,7 +182,7 @@ export function AcquireCard({ onLight }: { onLight: (l: Light) => void }) {
             choices={[{ value: 'lossless', label: '无损优先' }, { value: 'high', label: '320k MP3' }]} />
         </div>
         <div className="acq-row">
-          <span><b>曲库里已经有</b><small>{settings.duplicate_policy === 'skip' ? '同名同歌手的歌已在曲库里就不再下载' : '曲库里只有 MP3 时，再下一份无损的换上'}</small></span>
+          <span><b>曲库里已经有</b><small>{settings.duplicate_policy === 'skip' ? '同名同歌手的歌已在曲库里就不再转存' : '曲库里只有 MP3 时，再转存一份无损的换上'}</small></span>
           <Choose value={settings.duplicate_policy} busy={busy} label="曲库里已经有" onPick={(v) => void update({ duplicate_policy: v })}
             choices={[{ value: 'skip', label: '跳过' }, { value: 'upgrade', label: '升级无损' }]} />
         </div>

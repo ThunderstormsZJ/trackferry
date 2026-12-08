@@ -14,7 +14,7 @@ export const acquireChanged = () => dispatchEvent(new Event(ACQUIRE_CHANGED));
 const activeStates = new Set(['queued', 'downloading', 'tagging', 'scanning']);
 export const isTaskActive = (t: AcquireTask) => activeStates.has(t.status);
 
-/** 订阅下载入库概览状态；当存在进行中任务时自动轮询，并在任务完成入库时通知列表刷新。 */
+/** 订阅转存概览状态；当存在进行中任务时自动轮询，并在任务完成入库时通知列表刷新。 */
 export function useAcquire(enabled = true) {
   const [overview, setShown] = useState<AcquireOverview | null>(null);
   const prevActive = useRef(0);
@@ -64,7 +64,7 @@ export const downloadIcon = (
   </svg>
 );
 
-/** 舞台播放区与列表快捷“下载到曲库”按钮。 */
+/** 舞台播放区与列表快捷“转存到曲库”按钮。 */
 export function AcquireButton({ song }: { song: AcquireSongReq }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -85,7 +85,7 @@ export function AcquireButton({ song }: { song: AcquireSongReq }) {
       if (first?.status === 'existed') {
         say({ tone: 'ok', text: `《${song.title || '这首歌'}》曲库里已经有了` });
       } else {
-        say({ tone: 'ok', text: `《${song.title || '这首歌'}》已加入下载队列` });
+        say({ tone: 'ok', text: `《${song.title || '这首歌'}》已加入转存队列` });
       }
     } catch (e) {
       say({ tone: 'bad', text: (e as ApiError).message });
@@ -101,8 +101,8 @@ export function AcquireButton({ song }: { song: AcquireSongReq }) {
         className={`heart acq-btn ${done ? 'on' : ''}`}
         disabled={busy}
         onClick={submit}
-        aria-label={`把${song.title || '这首歌'}下载到曲库`}
-        title={done ? '已加入下载队列' : '下载到曲库'}
+        aria-label={`把${song.title || '这首歌'}转存到曲库`}
+        title={done ? '已加入转存队列' : '转存到曲库'}
       >
         {busy ? <span className="spinner spinner-tiny" /> : done ? (
           <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -117,7 +117,7 @@ export function AcquireButton({ song }: { song: AcquireSongReq }) {
 
 const statusMeta: Record<AcquireTask['status'], { label: string; tone: string }> = {
   queued: { label: '排队中', tone: '' },
-  downloading: { label: '下载中', tone: 'warn' },
+  downloading: { label: '转存中', tone: 'warn' },
   tagging: { label: '写标签', tone: 'warn' },
   scanning: { label: '同步曲库', tone: 'warn' },
   done: { label: '已入库', tone: 'ok' },
@@ -137,7 +137,7 @@ const filters: { id: Filter; label: string; has: (t: AcquireTask) => boolean }[]
 const byRecent = (tasks: AcquireTask[]) => [...tasks].sort((a, b) => Number(isTaskActive(b)) - Number(isTaskActive(a)) || b.updated_ms - a.updated_ms);
 
 /**
- * 下载入库队列，供设置页与缺歌清单页共用。页面上只放一行概况和最近几首；
+ * 转存队列，供设置页与缺歌清单页共用。页面上只放一行概况和最近几首；
  * 点“查看全部”弹出完整列表（可按状态筛选），列表里点一首再弹出这首的详情。
  */
 export function AcquireQueue({ tasks, onClear, onRetry }: { tasks: AcquireTask[]; onClear?: () => void; onRetry?: (id: string) => void }) {
@@ -150,9 +150,9 @@ export function AcquireQueue({ tasks, onClear, onRetry }: { tasks: AcquireTask[]
   const detail = shown ? tasks.find((t) => t.id === shown) : undefined;
 
   return (
-    <section className="acq-queue" aria-label="下载入库队列">
+    <section className="acq-queue" aria-label="转存队列">
       <header className="acq-queue-head">
-        <b>下载入库队列</b>
+        <b>转存队列</b>
         <span className="acq-counts num">
           {active > 0 && <em className="is-active"><span className="spinner spinner-tiny" />{active} 处理中</em>}
           {failed > 0 && <em className="is-failed">{failed} 没下成</em>}
@@ -194,7 +194,7 @@ function QueueSheet({ tasks, onClose, onOpen, onClear, onRetry }: { tasks: Acqui
   const failed = tasks.filter((t) => t.status === 'failed');
   const finished = tasks.filter((t) => !isTaskActive(t)).length;
   return (
-    <Sheet title={`下载入库队列 · ${tasks.length} 首`} className="acq-sheet" onClose={onClose}
+    <Sheet title={`转存队列 · ${tasks.length} 首`} className="acq-sheet" onClose={onClose}
       footer={(finished > 0 && onClear) || (failed.length > 0 && onRetry) ? (
         <div className="acq-sheet-foot">
           {failed.length > 0 && onRetry && <button type="button" className="btn btn-small" onClick={() => onRetry('')}>重试 {failed.length} 首没下成的</button>}
@@ -229,7 +229,7 @@ function TaskSheet({ t, onClose, onRetry }: { t: AcquireTask; onClose: () => voi
   const steps: AcquireTask['status'][] = ['queued', 'downloading', 'tagging', 'scanning', 'done'];
   const now = t.status === 'existed' ? steps.length : t.status === 'failed' ? -1 : steps.indexOf(t.status);
   return (
-    <Sheet title="下载详情" className="acq-sheet" onClose={onClose}
+    <Sheet title="转存详情" className="acq-sheet" onClose={onClose}
       footer={t.status === 'failed' && onRetry ? <div className="acq-sheet-foot"><button type="button" className="btn btn-primary" onClick={() => { onRetry(t.id); onClose(); }}>重试这首</button></div> : undefined}>
       <div className="acq-detail-head">
         <b>{t.title}</b>

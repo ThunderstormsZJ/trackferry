@@ -275,15 +275,15 @@ internal class NasConnection(val link: TvLink) {
     }
     /**
      * 把一首歌加进一张或几张歌单，和网页同一份：曲库的歌给 id，在线歌给 key；
-     * 在线歌加进飞牛等曲库服务器的歌单时，服务器先下载入库再加，那一处回 queued。
+     * 在线歌加进飞牛等曲库服务器的歌单时，服务器先转存再加，那一处回 queued。
      */
     fun writePlaylists(ids: List<String>, song: SongRef): List<WriteTarget> {
         val body = JSONObject().put("ids", JSONArray(ids)).put("song", song.json())
         return slowPost("lists/playlist-writes", body).optJSONArray("targets").objects().map(::writeTarget)
     }
-    /** 下载入库的概况：能不能下、最近的任务各到哪一步。 */
+    /** 转存的概况：能不能转存、最近的任务各到哪一步。 */
     fun acquire() = TvAcquire.of(get("acquire"))
-    /** 把一首在线歌加进下载入库队列，回这首的任务和新的概况。 */
+    /** 把一首在线歌加进转存队列，回这首的任务和新的概况。 */
     fun enqueueAcquire(track: NasTrack): Pair<TvAcquireTask?, TvAcquire> {
         val song = JSONObject().put("title", track.title).put("artist", track.artist).put("album", track.album)
         if (track.online.isNotBlank() && !track.byName) song.put("key", track.online)
@@ -498,16 +498,16 @@ internal data class SongRef(val track: Long = 0, val key: String = "", val title
         fun of(t: NasTrack) = SongRef(t.id.takeIf { it > 0 } ?: 0, if (t.id > 0) "" else t.online, t.title, t.artist, t.album)
     }
 }
-/** 收藏或歌单的一处写入结果：changed、unchanged、queued（先下载入库再加）、skipped、failed。 */
+/** 收藏或歌单的一处写入结果：changed、unchanged、queued（先转存再加）、skipped、failed。 */
 internal data class WriteTarget(val id: String, val name: String, val status: String, val message: String) {
     val ok get() = status == "changed" || status == "unchanged" || status == "queued"
 }
 private fun writeTarget(o: JSONObject) = WriteTarget(o.optString("id"), o.optString("name"), o.optString("status"), o.optString("message"))
-/** 一首下载入库任务。 */
+/** 一首转存任务。 */
 internal data class TvAcquireTask(val id: String, val key: String, val title: String, val artist: String, val status: String, val message: String, val trackId: Long) {
     val active get() = status in setOf("queued", "downloading", "tagging", "scanning")
     val label get() = when (status) {
-        "queued" -> "排队中"; "downloading" -> "下载中"; "tagging" -> "整理信息"; "scanning" -> "同步曲库"
+        "queued" -> "排队中"; "downloading" -> "转存中"; "tagging" -> "整理信息"; "scanning" -> "同步曲库"
         "done" -> "已入库"; "existed" -> "曲库已有"; "failed" -> "没下成"; else -> status
     }
     companion object {
@@ -515,7 +515,7 @@ internal data class TvAcquireTask(val id: String, val key: String, val title: St
             o.optString("status"), o.optString("message"), o.optLong("track_id"))
     }
 }
-/** 下载入库的概况。ready 是能下；autoPlaylist 是在线歌可以加进曲库服务器的歌单。 */
+/** 转存的概况。ready 是能下；autoPlaylist 是在线歌可以加进曲库服务器的歌单。 */
 internal data class TvAcquire(val on: Boolean, val ready: Boolean, val autoPlaylist: Boolean, val error: String, val tasks: List<TvAcquireTask>, val via: String = "") {
     companion object {
         fun of(o: JSONObject) = TvAcquire(o.optBoolean("on"), o.optBoolean("ready"), o.optBoolean("auto_playlist"), o.optString("error"),

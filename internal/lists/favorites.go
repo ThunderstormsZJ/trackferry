@@ -381,7 +381,7 @@ func (s *Service) WriteFavorites(ctx context.Context, sg Song, on bool, targets 
 		qerr := s.Acquire.EnqueueForLists(ctx, sg.Key, it.Title, it.Artist, it.Album, wantKinds, nil)
 		for _, p := range pending {
 			if qerr == nil {
-				out[p.idx] = WriteTarget{ID: p.srv.Kind(), Name: p.srv.Name(), Status: "queued", Message: "正在下载到曲库，完成后自动同步收藏"}
+				out[p.idx] = WriteTarget{ID: p.srv.Kind(), Name: p.srv.Name(), Status: "queued", Message: "正在转存到曲库，完成后自动同步收藏"}
 			} else if len(targets) > 0 {
 				out[p.idx] = WriteTarget{ID: p.srv.Kind(), Name: p.srv.Name(), Status: "failed", Message: qerr.Error()}
 			}

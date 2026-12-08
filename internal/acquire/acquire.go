@@ -75,7 +75,7 @@ const (
 	StatusFailed      = "failed"
 )
 
-// Settings 控制下载入库目录、命名规范、音质策略、元数据内嵌以及收藏/远端歌单自动联动。
+// Settings 控制转存目录、命名规范、音质策略、元数据内嵌以及收藏/远端歌单自动联动。
 type Settings struct {
 	AutoFavorite bool `json:"auto_favorite"`
 	AutoPlaylist bool `json:"auto_playlist"`
@@ -93,7 +93,7 @@ type Settings struct {
 	SaveAlbumCover  bool   `json:"save_album_cover"`
 }
 
-// DefaultSettings 返回开箱即用的推荐下载入库配置。
+// DefaultSettings 返回开箱即用的推荐转存配置。
 func DefaultSettings() Settings {
 	return Settings{
 		AutoFavorite:    true,
@@ -172,7 +172,7 @@ type ServerRef struct {
 	Type   string `json:"type,omitempty"`
 }
 
-// SongReq 表示一首待通过 Subsonic 下载入库的歌曲请求。
+// SongReq 表示一首待通过 Subsonic 转存的歌曲请求。
 type SongReq struct {
 	Key    string `json:"key,omitempty"`
 	Title  string `json:"title,omitempty"`
@@ -209,14 +209,14 @@ func (t Task) active() bool {
 	return false
 }
 
-// Overview 是前端查询下载入库设置中心时返回的聚合视图。
+// Overview 是前端查询转存设置中心时返回的聚合视图。
 type Overview struct {
 	Settings Settings `json:"settings"`
 	Status   DirInfo  `json:"status"`
 	Tasks    []Task   `json:"tasks"`
 }
 
-// Service 管理后台下载队列与入库后置同步。并发安全。
+// Service 管理后台转存队列与入库后置同步。并发安全。
 type Service struct {
 	// Dir 是固定的下载目录；Places 不为空时改由设置里选的位置决定。
 	Dir string
@@ -250,7 +250,7 @@ type Service struct {
 	statBytes int64
 }
 
-// New 创建下载入库服务实例。调用 Start 启动后台消费协程。
+// New 创建转存服务实例。调用 Start 启动后台消费协程。
 func New(dir string, st *store.Store, lib *library.Library, on *online.Service, sub *subsonic.Manager, log *slog.Logger) *Service {
 	return &Service{
 		Dir:      strings.TrimSpace(dir),
@@ -264,7 +264,7 @@ func New(dir string, st *store.Store, lib *library.Library, on *online.Service, 
 	}
 }
 
-// Start 启动固定并发度的下载入库工作池，随 ctx 结束而退出。
+// Start 启动固定并发度的转存工作池，随 ctx 结束而退出。
 func (s *Service) Start(ctx context.Context) {
 	s.once.Do(func() {
 		for range 2 {
@@ -340,7 +340,7 @@ func cleanSubdir(raw string) string {
 	return strings.Join(parts, "/")
 }
 
-// Settings 读取当前持久化的下载入库配置。
+// Settings 读取当前持久化的转存配置。
 func (s *Service) Settings(ctx context.Context) Settings {
 	cfg := DefaultSettings()
 	if s.Store == nil {
@@ -380,7 +380,7 @@ func (s *Service) Settings(ctx context.Context) Settings {
 	return cfg
 }
 
-// SaveSettings 校验并持久化下载入库配置。
+// SaveSettings 校验并持久化转存配置。
 func (s *Service) SaveSettings(ctx context.Context, in Settings) (Settings, error) {
 	in.Layout = validLayout(in.Layout)
 	in.Subdir = cleanSubdir(in.Subdir)
@@ -706,7 +706,7 @@ func (s *Service) CanAutoFavorite(ctx context.Context) bool {
 	return s.DirStatusWithContext(ctx).Ready && s.Settings(ctx).AutoFavorite
 }
 
-// CanAutoPlaylist 判断将在线歌曲加入远端曲库歌单时是否可触发自动下载入库。
+// CanAutoPlaylist 判断将在线歌曲加入远端曲库歌单时是否可触发自动转存。
 func (s *Service) CanAutoPlaylist(ctx context.Context) bool {
 	if s == nil {
 		return false
@@ -767,7 +767,7 @@ func (s *Service) RetryFailed(ctx context.Context, taskID string) ([]Task, error
 			continue
 		}
 		t.Status = StatusQueued
-		t.Message = "已重新加入下载队列"
+		t.Message = "已重新加入转存队列"
 		t.UpdatedMS = now
 		toWake = append(toWake, t.ID)
 		retried = append(retried, cloneTask(t))
@@ -796,14 +796,14 @@ func (s *Service) EnqueueForLists(ctx context.Context, key, title, artist, album
 	return err
 }
 
-// Enqueue 将一首或多首歌曲加入下载入库队列，自动合并同一歌曲上的并发收藏/歌单回写目标。
+// Enqueue 将一首或多首歌曲加入转存队列，自动合并同一歌曲上的并发收藏/歌单回写目标。
 func (s *Service) Enqueue(ctx context.Context, songs []SongReq, favTargets, playlistIDs []string) ([]Task, error) {
 	st := s.DirStatusWithContext(ctx)
 	if !st.Ready {
 		return nil, errors.New(st.Error)
 	}
 	if len(songs) == 0 {
-		return nil, errors.New("没说要下载哪首歌")
+		return nil, errors.New("没说要转存哪首歌")
 	}
 	s.Start(context.Background())
 
@@ -905,7 +905,7 @@ func (s *Service) Enqueue(ctx context.Context, songs []SongReq, favTargets, play
 	}
 
 	if len(out) == 0 {
-		return nil, errors.New("这些歌缺歌名，没法下载")
+		return nil, errors.New("这些歌缺歌名，没法转存")
 	}
 	s.wake(toWake)
 	return out, nil
@@ -1048,9 +1048,9 @@ func (s *Service) process(parentCtx context.Context, id string) {
 			t.Album = alb
 		}
 		if preferLossless {
-			t.Message = "正在从「" + s.serverName(source) + "」下载原文件"
+			t.Message = "正在从「" + s.serverName(source) + "」取原文件"
 		} else {
-			t.Message = "正在从「" + s.serverName(source) + "」下载 MP3"
+			t.Message = "正在从「" + s.serverName(source) + "」取 MP3"
 		}
 	})
 
@@ -1108,7 +1108,7 @@ func (s *Service) process(parentCtx context.Context, id string) {
 
 	root, _, writable := s.activeDir()
 	if root == "" || !writable {
-		s.failTask(id, "存放位置现在写不进去，到「设置 → 下载入库」里换一个")
+		s.failTask(id, "存放位置现在写不进去，到「设置 → 转存」里换一个")
 		return
 	}
 	destPath, relPath, hasAlbumDir := s.buildDestPath(root, cfg, artist, album, title, sg.Track, ext)
@@ -1254,7 +1254,7 @@ func (s *Service) process(parentCtx context.Context, id string) {
 	s.invalidateDirStats()
 
 	if s.Log != nil {
-		s.Log.Info("入库　已从 Subsonic 下载写入曲库目录", "歌", title, "歌手", artist, "路径", relPath, "格式", strings.TrimPrefix(ext, "."), "字节", written)
+		s.Log.Info("转存　已写进曲库目录", "歌", title, "歌手", artist, "路径", relPath, "格式", strings.TrimPrefix(ext, "."), "字节", written)
 	}
 
 	s.afterSaved(ctx, id, cfg, title, artist, relPath, written)
@@ -1388,7 +1388,7 @@ func (s *Service) failTask(id, msg string) {
 		t.Message = msg
 	})
 	if ok && s.Log != nil {
-		s.Log.Warn("入库　下载任务失败", "歌", snap.Title, "歌手", snap.Artist, "原因", msg)
+		s.Log.Warn("转存　没成", "歌", snap.Title, "歌手", snap.Artist, "原因", msg)
 	}
 }
 

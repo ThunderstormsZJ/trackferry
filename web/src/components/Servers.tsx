@@ -164,6 +164,7 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
             const kept = store?.songs?.by?.[s.source];
             const isOpen = servers.length === 1 || opened.has(s.id);
             const cacheOff = !!store?.songs && !store.songs.on;
+            const keptAt = store?.songs_place ? (store.songs_place.place === 'cache' ? '缓存目录' : '数据目录') : '';
             return (
               <li key={s.id} className={`srv ${h.enabled ? '' : 'off'} ${dropping === s.id ? 'dropping' : ''}`} style={{ animationDelay: `${i * 60}ms` }}>
                 <div className="srv-head">
@@ -197,10 +198,10 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
                     {s.keep && (
                       <li className="srv-opt-where">
                         <span className="srv-opt-text">
-                          <b>存在{store?.songs_place ? (store.songs_place.place === 'cache' ? '缓存盘' : '数据目录') : ''}</b>
+                          <b>存在{keptAt}</b>
                           <small>和线上平台的歌共用缓存上限，超了先删最久没听的</small>
                         </span>
-                        <button type="button" className="btn btn-small btn-quiet" onClick={() => goSetting('storage')}>{cacheOff ? '去打开' : '换位置'}</button>
+                        {(cacheOff || store?.songs_place?.can_cache) && <button type="button" className="btn btn-small btn-quiet" onClick={() => goSetting('storage')}>{cacheOff ? '去打开' : '换位置'}</button>}
                         <code>{store?.songs?.folder ?? '…'}</code>
                       </li>
                     )}
@@ -210,10 +211,6 @@ export function ServersCard({ onLight }: { onLight: (l: Light) => void }) {
                         <Seg label={`${s.name}存成`} on={s.keep_mp3} busy={busy === s.id} onPick={(mp3) => audioPrefs(s, { mp3 })} />
                       </li>
                     )}
-                    <li>
-                      <span className="srv-opt-text"><b>也找它自己的文件</b><small>{s.include_local ? '服务器上存着的本地文件一起找' : '只找它从平台取来的歌'}</small></span>
-                      <label className="switch"><input type="checkbox" role="switch" checked={!!s.include_local} disabled={busy === s.id} onChange={(e) => audioPrefs(s, { include_local: e.target.checked })} aria-label={`${s.name}也找服务器上的本地文件`} /><span /></label>
-                    </li>
                     <li>
                       <span className="srv-opt-text"><b>投屏</b><small>投到电视和投放设备时用原文件还是 MP3</small></span>
                       <Seg label={`${s.name}投屏`} on={s.cast_mp3} busy={busy === s.id} onPick={(cast_mp3) => audioPrefs(s, { cast_mp3 })} />

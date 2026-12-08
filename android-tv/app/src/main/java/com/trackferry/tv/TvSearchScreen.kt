@@ -259,7 +259,7 @@ internal fun TvSearchScreen(nas: NasConnection, state: TvSearchState, gutter: Dp
                 catch (e: Exception) { if (e is TvHttpError && e.status == 401) revoked() else missed[t.online] = true }
             }
         }
-        // 长按一首：收藏、加入歌单、下载到曲库
+        // 长按一首：收藏、加入歌单、转存到曲库
         var acting by remember { mutableStateOf<NasTrack?>(null) }
         acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, changed = changed) }
         when {
@@ -412,7 +412,7 @@ private fun SearchHit(nas: NasConnection, track: NasTrack, modifier: Modifier, h
                     StageIcon(if (track.restricted) TvGlyph.Lock else TvGlyph.Play, Modifier.size(14.dp), if (track.restricted) Accent else Teal)
                 }
             }
-            // 下载到曲库：null 是下不了，不占位；空字符串只画图标；其余写这首到了哪一步
+            // 转存到曲库：null 是下不了，不占位；空字符串只画图标；其余写这首到了哪一步
             if (download != null) StageTile(Modifier, quiet = true, onClick = onDownload) {
                 Row(Modifier.height(46.dp).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     StageIcon(TvGlyph.Download, Modifier.size(16.dp), if (download == "没下成" || download == "重试") Accent else Teal)

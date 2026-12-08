@@ -260,18 +260,22 @@ internal fun TvFollowScreen(nas: NasConnection, target: FollowTarget, onSwitch: 
     LaunchedEffect(nas, songKey) {
         val s = song ?: return@LaunchedEffect
         reading = true
-        for (attempt in 0 until 3) {
+        // 音箱刚开始放时服务器可能还在找歌词：读到空的也隔几秒再问，别一次没有就一直空着
+        for (attempt in 0 until 4) {
             try {
-                lyrics = withContext(Dispatchers.IO) {
+                val got = withContext(Dispatchers.IO) {
                     when {
                         s.id > 0 -> nas.lyrics(s.id)
                         s.online.isNotBlank() -> nas.onlineLyrics(s.online)
                         else -> TrackLyrics(emptyList(), 0)
                     }
                 }
-                break
+                if (got.lines.isNotEmpty() || lyrics == null) lyrics = got
+                if (got.lines.isNotEmpty() || s.id <= 0 && s.online.isBlank()) break
+                if (attempt < 3) reading = false
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { delay(4_000) }
+            catch (_: Exception) { }
+            delay(5_000L * (attempt + 1))
         }
         reading = false
     }

@@ -14,7 +14,7 @@ func (s *Server) acquireOverview(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
 		writeJSON(w, http.StatusOK, acquire.Overview{
 			Settings: acquire.DefaultSettings(),
-			Status:   acquire.DirInfo{Error: "下载入库服务未启用", Targets: []acquire.TargetLibrary{}},
+			Status:   acquire.DirInfo{Error: "转存服务未启用", Targets: []acquire.TargetLibrary{}},
 			Tasks:    []acquire.Task{},
 		})
 		return
@@ -24,7 +24,7 @@ func (s *Server) acquireOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	// 以当前持久化配置为基底解码，支持前端增量或全量提交而不会将未传字段重置为零值
@@ -41,7 +41,7 @@ func (s *Server) acquireSettingsSave(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireEnqueue(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	var req struct {
@@ -54,7 +54,7 @@ func (s *Server) acquireEnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Songs) == 0 || len(req.Songs) > 200 {
-		writeError(w, http.StatusBadRequest, "bad_songs", "单次可提交 1 到 200 首歌曲下载入库")
+		writeError(w, http.StatusBadRequest, "bad_songs", "单次可提交 1 到 200 首歌曲转存")
 		return
 	}
 
@@ -85,7 +85,7 @@ func (s *Server) acquireEnqueue(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireRetry(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	var req struct {
@@ -112,7 +112,7 @@ func (s *Server) acquireRetry(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireScan(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	if err := s.Acquire.TriggerScanNow(r.Context()); err != nil {
@@ -128,7 +128,7 @@ func (s *Server) acquireScan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireMissing(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	var req struct {
@@ -181,7 +181,7 @@ func (s *Server) acquireMissing(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acquireClear(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	removed := s.Acquire.ClearFinished()

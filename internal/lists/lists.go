@@ -119,10 +119,10 @@ var (
 	ErrNoList    = errors.New("没有这个歌单了")
 	ErrMirror    = errors.New("网易云的歌单只能看不能改")
 	ErrChart     = errors.New("榜单只能看不能改；想改就先存成歌单")
-	ErrQueued    = errors.New("正在下载到曲库，完成后自动加入歌单")
+	ErrQueued    = errors.New("正在转存到曲库，完成后自动加入歌单")
 )
 
-// Acquirer 描述将在线曲目后台下载入库并在扫描后自动回写远端曲库收藏与歌单的能力。
+// Acquirer 描述将在线曲目后台转存并在扫描后自动回写远端曲库收藏与歌单的能力。
 type Acquirer interface {
 	CanAutoFavorite(ctx context.Context) bool
 	CanAutoPlaylist(ctx context.Context) bool
@@ -157,7 +157,7 @@ type Service struct {
 	Netease      *online.Netease     // reads the 网易云 playlists copied here; nil: none
 	Charts       *online.ChartReader // nil: no charts
 	Catalog      *online.Catalog     // online albums and artists; nil: none
-	Acquire      Acquirer            // 在线曲目自动下载入库与回写服务；nil 表示未启用
+	Acquire      Acquirer            // 在线曲目自动转存与回写服务；nil 表示未启用
 	Origins      OriginResolver      // 为旧记录补齐 Subsonic 条目的来源平台；nil 时按未知服务端类型处理
 	DefaultCover []byte
 	Event        func(kind string, data map[string]any) // tells of what happened (event push); nil: nobody

@@ -843,7 +843,7 @@ private fun TrackBrowser(
     val prior = remember { FocusRequester() }
     val list = rememberLazyListState()
     val restore = remember(tracks) { state.trackFocus.coerceIn(0, (tracks?.lastIndex ?: 0).coerceAtLeast(0)) }
-    // 长按一首：收藏、加入歌单、下载到曲库
+    // 长按一首：收藏、加入歌单、转存到曲库
     var acting by remember { mutableStateOf<NasTrack?>(null) }
     // 收藏、加歌单以后，回到首页时「我喜欢的音乐」这些数要重读
     acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, changed = { state.shelf = null }) }

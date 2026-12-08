@@ -34,7 +34,7 @@ internal fun NasTrack.mediaItem(withUri: Boolean): MediaItem {
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
             .setExtras(Bundle().apply {
                 putString("cover", cover)
-                // 播放页照这些显示来源、收藏在线歌和下载到曲库
+                // 播放页照这些显示来源、收藏在线歌和转存到曲库
                 if (source.isNotBlank()) putString("source", source)
                 if (origin.isNotBlank()) putString("origin", origin)
                 if (byName) putBoolean("by_name", true)

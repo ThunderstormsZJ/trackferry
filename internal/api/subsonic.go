@@ -87,15 +87,14 @@ func (s *Server) subsonicDelete(w http.ResponseWriter, r *http.Request) {
 // {"keep": true} and/or {"mp3": false}.
 func (s *Server) subsonicKeep(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Keep         *bool `json:"keep"`
-		MP3          *bool `json:"mp3"`
-		CastMP3      *bool `json:"cast_mp3"`
-		IncludeLocal *bool `json:"include_local"`
+		Keep    *bool `json:"keep"`
+		MP3     *bool `json:"mp3"`
+		CastMP3 *bool `json:"cast_mp3"`
 	}
 	if !readJSON(w, r, &b) {
 		return
 	}
-	_, err := s.Subsonic.SetAudioPrefs(r.PathValue("id"), b.Keep, b.MP3, b.CastMP3, b.IncludeLocal)
+	_, err := s.Subsonic.SetAudioPrefs(r.PathValue("id"), b.Keep, b.MP3, b.CastMP3)
 	if errors.Is(err, subsonic.ErrNoServer) {
 		writeError(w, http.StatusNotFound, "no_server", err.Error())
 		return

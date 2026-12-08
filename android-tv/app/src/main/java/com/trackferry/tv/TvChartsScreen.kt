@@ -119,7 +119,7 @@ internal fun TvChartsScreen(nas: NasConnection, state: TvChartsState, gutter: Dp
             ChartShow.Plays -> all.filter { it.playable != null }
         }
     }
-    // 长按一首：收藏、加入歌单、下载到曲库、去搜一下
+    // 长按一首：收藏、加入歌单、转存到曲库、去搜一下
     var acting by remember { mutableStateOf<NasTrack?>(null) }
     acting?.let { t -> TvSongActions(nas, t, onDismiss = { acting = null }, look = { q -> acting = null; look(q) }) }
     // 从这首起按名次往下放，放得了的才排进去

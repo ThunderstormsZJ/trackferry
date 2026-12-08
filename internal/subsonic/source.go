@@ -20,12 +20,11 @@ const Prefix = "subsonic-"
 // Source is a server as one of the online platforms: searched like the others, its songs
 // played through the relay.
 type Source struct {
-	c            *Client
-	name         string
-	label        string
-	brand        string
-	badge        string
-	includeLocal bool
+	c     *Client
+	name  string
+	label string
+	brand string
+	badge string
 }
 
 var (
@@ -67,8 +66,7 @@ func (s *Source) Search(ctx context.Context, q string) ([]online.Candidate, erro
 	out := make([]online.Candidate, 0, len(songs))
 	srvID := strings.TrimPrefix(s.name, Prefix)
 	for _, x := range songs {
-		// 混合目录服务器标记为自有本地文件且未开启包含时跳过，交由本地曲库处理
-		if x.ID == "" || strings.TrimSpace(x.Title) == "" || x.IsDir || (x.IsLocal && !s.includeLocal) {
+		if x.ID == "" || strings.TrimSpace(x.Title) == "" || x.IsDir || x.IsLocal {
 			continue
 		}
 		d := Seconds(x.Duration)
@@ -269,7 +267,7 @@ func (m *Manager) Cover(ctx context.Context, id string, size int) (*http.Respons
 	return c.Get(ctx, c.CoverArt(rawArt, size), "")
 }
 
-// FetchCoverBytes 读取封面的完整图片字节与规范化 MIME 类型，供下载入库内嵌封面使用。
+// FetchCoverBytes 读取封面的完整图片字节与规范化 MIME 类型，供转存内嵌封面使用。
 func (m *Manager) FetchCoverBytes(ctx context.Context, source, coverArt string) ([]byte, string, error) {
 	srvID, ok := strings.CutPrefix(source, Prefix)
 	if !ok || srvID == "" || strings.TrimSpace(coverArt) == "" {

@@ -234,7 +234,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                     val bad = targets.firstOrNull { !it.ok }
                     notice = when {
                         bad != null -> bad.message.ifBlank { "「${bad.name}」那边没存上" }
-                        targets.any { it.status == "queued" } -> "已收藏，正在下载入库后同步到曲库服务器"
+                        targets.any { it.status == "queued" } -> "已收藏，转存好后同步到曲库服务器"
                         saved -> "已收藏"
                         else -> "已取消收藏"
                     }
@@ -245,7 +245,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
             finally { writing = false }
         }
     }
-    // 下载到曲库：在线歌经 Subsonic 服务器下载落盘、扫描入库，和网页同一个队列；进行中时隔几秒看一眼到了哪一步
+    // 转存到曲库：在线歌经 Subsonic 服务器下载落盘、扫描入库，和网页同一个队列；进行中时隔几秒看一眼到了哪一步
     var acquire by remember(nas) { mutableStateOf<TvAcquire?>(null) }
     var acquireTask by remember(nas, onlineKey) { mutableStateOf<TvAcquireTask?>(null) }
     var acquiring by remember(nas, onlineKey) { mutableStateOf(false) }
@@ -291,10 +291,10 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                 val (t, a) = withContext(Dispatchers.IO) { nas.enqueueAcquire(song) }
                 acquire = a
                 acquireTask = t
-                notice = if (t?.status == "existed") "《${playback.title}》曲库里已经有了" else "《${playback.title}》已加入下载队列"
+                notice = if (t?.status == "existed") "《${playback.title}》曲库里已经有了" else "《${playback.title}》已加入转存队列"
                 acquirePoll++
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { notice = e.tvMessage("暂时加不进下载队列") }
+            catch (e: Exception) { notice = e.tvMessage("暂时加不进转存队列") }
             finally { acquiring = false }
         }
     }
@@ -400,7 +400,7 @@ internal fun PlayerScreen(player: MediaController, back: () -> Unit, libraryChan
                         // 在线歌能下到曲库时才出现；下着的时候字换成到了哪一步
                         val task = acquireTask
                         if (onlineKey != null && (task != null || acquire?.let { it.on && it.ready } == true))
-                            StageNav(when { acquiring -> "加入中"; task == null -> "下载到曲库"; task.status == "failed" -> "没下成，重下"; else -> task.label },
+                            StageNav(when { acquiring -> "加入中"; task == null -> "转存到曲库"; task.status == "failed" -> "没转存成，重试"; else -> task.label },
                                 TvGlyph.Download, onClick = ::download)
                         // 顶栏只放固定的字：音质时长时短，放在歌手那一行，热评出现时也挤不掉别的按钮
                         tech?.let { t -> if (t.label.isNotBlank()) StageNav("版本", TvGlyph.Queue, Modifier.focusRequester(versionFocus)) { panel = PlayerPanel.Versions } }

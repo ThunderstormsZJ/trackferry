@@ -41,11 +41,10 @@ type Server struct {
 	Type          string `json:"type,omitempty"`
 	ServerVersion string `json:"server_version,omitempty"`
 	AddedMS       int64  `json:"added_ms"`
-	Keep          bool   `json:"keep,omitempty"`          // its songs heard are kept here, as the platforms' are
-	KeepMP3       bool   `json:"keep_mp3,omitempty"`      // kept as MP3 rather than as the original file
-	CastMP3       bool   `json:"cast_mp3,omitempty"`      // use the compatibility format for casting
-	IncludeLocal  bool   `json:"include_local,omitempty"` // 是否同时检索混合服务器上标记为本地的文件
-	Badge         string `json:"badge,omitempty"`         // 用户自选的角标图片（data URL）；空为服务器软件徽标
+	Keep          bool   `json:"keep,omitempty"`     // its songs heard are kept here, as the platforms' are
+	KeepMP3       bool   `json:"keep_mp3,omitempty"` // kept as MP3 rather than as the original file
+	CastMP3       bool   `json:"cast_mp3,omitempty"` // use the compatibility format for casting
+	Badge         string `json:"badge,omitempty"`    // 用户自选的角标图片（data URL）；空为服务器软件徽标
 }
 
 // View is a server as the pages see it: never the password.
@@ -62,13 +61,12 @@ type View struct {
 	Keep          bool   `json:"keep"`     // its songs heard are kept here, as the platforms' are
 	KeepMP3       bool   `json:"keep_mp3"` // kept as MP3 rather than as the original file
 	CastMP3       bool   `json:"cast_mp3"`
-	IncludeLocal  bool   `json:"include_local"`
 	Badge         string `json:"badge,omitempty"`
 }
 
 func (s Server) view() View {
 	brand := knownBrand(s.Type)
-	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: brand, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep, KeepMP3: s.KeepMP3, CastMP3: s.CastMP3, IncludeLocal: s.IncludeLocal, Badge: s.Badge}
+	return View{ID: s.ID, Source: Prefix + s.ID, Name: s.Name, URL: s.URL, User: s.User, Type: brand, ServerVersion: s.ServerVersion, AddedMS: s.AddedMS, Password: s.Password != "", Keep: s.Keep, KeepMP3: s.KeepMP3, CastMP3: s.CastMP3, Badge: s.Badge}
 }
 
 // Draft is what the form sends. An empty password keeps what is kept: the password or the token.
@@ -207,7 +205,7 @@ func (m *Manager) attach(s Server) bool {
 		m.http = online.Client() // it reaches the server now, as it fetches the songs
 	}
 	c.http = m.http
-	m.online.Put(&Source{c: c, name: Prefix + s.ID, label: s.Name, brand: knownBrand(s.Type), badge: s.Badge, includeLocal: s.IncludeLocal})
+	m.online.Put(&Source{c: c, name: Prefix + s.ID, label: s.Name, brand: knownBrand(s.Type), badge: s.Badge})
 	return true
 }
 
@@ -450,7 +448,7 @@ func (m *Manager) Save(ctx context.Context, id string, d Draft) (View, Report, e
 		if !ok {
 			return View{}, r, ErrNoServer
 		}
-		s.ID, s.AddedMS, s.Keep, s.KeepMP3, s.CastMP3, s.IncludeLocal, s.Badge = id, list[i].AddedMS, list[i].Keep, list[i].KeepMP3, list[i].CastMP3, list[i].IncludeLocal, list[i].Badge
+		s.ID, s.AddedMS, s.Keep, s.KeepMP3, s.CastMP3, s.Badge = id, list[i].AddedMS, list[i].Keep, list[i].KeepMP3, list[i].CastMP3, list[i].Badge
 		list[i] = s
 	}
 	if err := m.write(list); err != nil {
@@ -534,8 +532,8 @@ func (m *Manager) CastsOriginal(source string) bool {
 }
 
 // SetAudioPrefs applies the supplied audio preferences in one write.
-func (m *Manager) SetAudioPrefs(id string, keep, keepMP3, castMP3, includeLocal *bool) (View, error) {
-	v, err := m.change(id, func(s *Server) {
+func (m *Manager) SetAudioPrefs(id string, keep, keepMP3, castMP3 *bool) (View, error) {
+	return m.change(id, func(s *Server) {
 		if keep != nil {
 			s.Keep = *keep
 		}
@@ -545,18 +543,7 @@ func (m *Manager) SetAudioPrefs(id string, keep, keepMP3, castMP3, includeLocal 
 		if castMP3 != nil {
 			s.CastMP3 = *castMP3
 		}
-		if includeLocal != nil {
-			s.IncludeLocal = *includeLocal
-		}
 	})
-	if err == nil && includeLocal != nil {
-		m.mu.Lock()
-		if i, ok := m.find(id); ok {
-			m.replace(m.list[i], m.list[i]) // 先放行再收回一次，放行计数不涨
-		}
-		m.mu.Unlock()
-	}
-	return v, err
 }
 
 // MaxBadge 是角标图片 data URL 的长度上限：前端缩成 96×96 后通常只有几 KB。
@@ -717,7 +704,7 @@ func (m *Manager) QuickSearch(ctx context.Context, id, query string, limit int) 
 	srcName := Prefix + sv.ID
 	out := make([]QuickHit, 0, len(songs))
 	for _, x := range songs {
-		if x.ID == "" || strings.TrimSpace(x.Title) == "" || x.IsDir || (x.IsLocal && !sv.IncludeLocal) {
+		if x.ID == "" || strings.TrimSpace(x.Title) == "" || x.IsDir || x.IsLocal {
 			continue
 		}
 		art := x.CoverArt

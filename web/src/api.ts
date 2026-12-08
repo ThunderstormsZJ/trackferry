@@ -404,11 +404,15 @@ export interface CacheStatus {
 export type SpaceKind = 'mp3' | 'covers' | 'thumbs' | 'db';
 export interface StorageStatus {
   data: { dir: string; free_bytes?: number; disk_bytes?: number };
+  /** 缓存目录：package 是飞牛应用设置里选的（换目录去那里改），mount 是 Docker 挂的 /cache（各项在这页选）。 */
+  cache_dir?: { dir: string; by: 'package' | 'mount'; free_bytes?: number; disk_bytes?: number } | null;
+  /** 飞牛应用包（不是 Docker）。 */
+  packaged?: boolean;
   songs: CacheStatus | null;
-  parts: { kind: SpaceKind; path: string; bytes: number; files: number; clearable: boolean }[];
+  parts: { kind: SpaceKind; path: string; bytes: number; files: number; clearable: boolean; place: 'data' | 'cache'; movable: boolean }[];
   /** where the converted copies go; can_cache: a cache disk is mounted to choose */
   transcode?: { place: 'data' | 'cache'; can_cache: boolean };
-  /** 听过的歌存在哪：缓存盘或数据目录；can_cache：挂了缓存盘可以选 */
+  /** 听过的歌存在哪：缓存目录或数据目录；can_cache：有缓存目录可以选 */
   songs_place?: { place: 'data' | 'cache'; can_cache: boolean };
   /** One for every cache, songs included; -1: none. */
   limit_mb: number;
@@ -519,16 +523,15 @@ export interface MusicServer {
   keep: boolean;
   keep_mp3: boolean;
   cast_mp3: boolean;
-  include_local?: boolean;
   /** 用户自己换的角标图（data URL），空着就用服务器软件的徽标。 */
   badge?: string;
   health: SourceHealth;
 }
 export type AcquireLayout = 'flat' | 'title_first' | 'artist_dir' | 'nested' | 'track_nested';
 export interface AcquireSettings {
-  /** 收藏在线歌时自动下载入库，扫描后点亮曲库服务器上的红心 */
+  /** 收藏在线歌时自动转存，扫描后点亮曲库服务器上的红心 */
   auto_favorite: boolean;
-  /** 在线歌加入曲库服务器歌单时先下载入库再写入 */
+  /** 在线歌加入曲库服务器歌单时先转存再写入 */
   auto_playlist: boolean;
   /** 落盘后通知曲库服务器扫描 */
   auto_scan: boolean;
@@ -546,7 +549,7 @@ export interface AcquireSettings {
   save_album_cover: boolean;
 }
 export interface AcquireTarget { kind: string; name: string; on: boolean }
-/** 可以存放下载的一个位置，都来自 compose.yaml 里已有的挂载。 */
+/** 转存的歌能放的一个位置：只列出已经有的目录。 */
 export interface AcquirePlace { id: string; label: string; root: string; says: string; mounted: boolean; writable: boolean; free_bytes?: number }
 export interface AcquireDirInfo {
   dir: string;
@@ -794,7 +797,7 @@ export const api = {
   saveServer: (d: ServerDraft, id?: string) => request<MusicServers & { server: MusicServer; report: ServerReport }>(id ? 'PUT' : 'POST', id ? `/api/sources/subsonic/${encodeURIComponent(id)}` : '/api/sources/subsonic', d),
   setServerBadge: (id: string, badge: string) => request<MusicServers>('PUT', `/api/sources/subsonic/${encodeURIComponent(id)}/badge`, { badge }),
   /** 榜单上按歌名找到的歌，在开着的服务器上找一遍：在哪台、原本来自哪个平台。 */
-  keepServer: (id: string, prefs: { keep?: boolean; mp3?: boolean; cast_mp3?: boolean; include_local?: boolean }) => request<MusicServers>('PUT', `/api/sources/subsonic/${encodeURIComponent(id)}/keep`, prefs),
+  keepServer: (id: string, prefs: { keep?: boolean; mp3?: boolean; cast_mp3?: boolean }) => request<MusicServers>('PUT', `/api/sources/subsonic/${encodeURIComponent(id)}/keep`, prefs),
   deleteServer: (id: string) => request<MusicServers>('DELETE', `/api/sources/subsonic/${encodeURIComponent(id)}`),
   acquire: (signal?: AbortSignal) => request<AcquireOverview>('GET', '/api/acquire', undefined, signal),
   saveAcquireSettings: (settings: AcquireSettings) => request<AcquireOverview>('PUT', '/api/acquire/settings', settings),

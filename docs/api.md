@@ -79,9 +79,9 @@
 | `GET /api/sources/subsonic` · `POST /api/sources/subsonic/try` · `POST /api/sources/subsonic` · `PUT·DELETE /api/sources/subsonic/{id}` | 找歌用的 Subsonic 服务器：列表与各自状态；按表单试连不保存；新加；改、删。表单 `{"name":"","url":"","user":"","password":""}`，改的时候密码留空表示不变 |
 | `PUT /api/sources/subsonic/{id}/keep` `{"keep":true,"mp3":false,"cast_mp3":false}` | 这台服务器的音频选项，只改带上的字段：`keep` 听过的歌要不要存到本机，`mp3` 存成 MP3（否则存原文件），`cast_mp3` 投屏一律给 MP3（否则优先原文件） |
 | `PUT /api/sources/subsonic/{id}/badge` `{"badge":"data:image/png;base64,…"}` | 换上这台服务器的自选角标（正方形小图），空字符串恢复成服务器软件的徽标 |
-| `GET /api/acquire` · `PUT /api/acquire/settings` | 下载入库：能存的位置、已存多少、入库后扫描哪些曲库、任务列表；改设置（存到哪里、什么时候下载、音质、文件名排法、标签、封面、歌词等） |
-| `POST /api/acquire/tasks` `{"songs":[{"key":"","title":"","artist":"","album":""}],"favorite":false,"playlists":[]}` | 把歌加进下载队列；带 `favorite` 或 `playlists` 时入库后再点亮收藏、写进那些歌单 |
-| `POST /api/acquire/tasks/retry` `{"id":""}` · `POST /api/acquire/scan` · `POST /api/acquire/missing` `{"limit":0}` · `DELETE /api/acquire/tasks` | 重试一首（不带 `id` 重试全部没下成的）；通知曲库扫描；把缺歌清单排进下载队列；清掉已完成的 |
+| `GET /api/acquire` · `PUT /api/acquire/settings` | 转存：能存的位置、已存多少、入库后扫描哪些曲库、任务列表；改设置（存到哪里、什么时候转存、音质、文件名排法、标签、封面、歌词等） |
+| `POST /api/acquire/tasks` `{"songs":[{"key":"","title":"","artist":"","album":""}],"favorite":false,"playlists":[]}` | 把歌加进转存队列；带 `favorite` 或 `playlists` 时入库后再点亮收藏、写进那些歌单 |
+| `POST /api/acquire/tasks/retry` `{"id":""}` · `POST /api/acquire/scan` · `POST /api/acquire/missing` `{"limit":0}` · `DELETE /api/acquire/tasks` | 重试一首（不带 `id` 重试全部没下成的）；通知曲库扫描；把缺歌清单排进转存队列；清掉已完成的 |
 | `POST /api/online/prepared` `{"songs":[{"key":"","title":"","artist":""}]}` | 一批在线歌的预载情况，最多 40 首：`state` 为 `ready`、`asking` 或 `dead`，`as` 是实际要用的那一份（`source`、`origin`、`key`） |
 | `GET /api/comments?title=&artist=\|online=&tab=&offset=` · `GET·PUT /api/comments/settings` `{"on":true,"covers":true}` | 一首歌的网易云热评，一页；热评开关，`covers` 为翻唱的歌找原唱的热评 |
 | `GET / POST / DELETE /api/sources/netease/account` | 网易云登录状态 / 用浏览器的 MUSIC_U 登录（`cookie`）/ 退出 |

@@ -402,13 +402,13 @@ start() {
     fi
     [ -n "${CACHE_ROOT}" ] || CACHE_ROOT="$(norm_dir "${wizard_cache_dir:-}")"
     [ -z "${CACHE_ROOT}" ] || [ ! -d "${CACHE_ROOT}" ] || export TRACKFERRY_CACHE_DIR="${CACHE_ROOT}"
-    # 落一行日志：以后有人问"为什么下载入库没有缓存目录"，看这行就知道卡在哪一步。
+    # 落一行日志：以后有人问"为什么转存没有缓存目录"，看这行就知道卡在哪一步。
     if [ -n "${TRACKFERRY_CACHE_DIR:-}" ]; then
-        log "缓存目录：${TRACKFERRY_CACHE_DIR}（下载入库会列出它）"
+        log "缓存目录：${TRACKFERRY_CACHE_DIR}（转存会列出它）"
     elif [ -z "${CACHE_ROOT}" ]; then
-        log "缓存目录：没设，下载入库只列数据目录"
+        log "缓存目录：没设，转存只列数据目录"
     else
-        log "缓存目录：${CACHE_ROOT} 不可用（不存在或没授权），下载入库只列数据目录"
+        log "缓存目录：${CACHE_ROOT} 不可用（不存在或没授权），转存只列数据目录"
     fi
     FFMPEG_BIN="$(find_ffmpeg)"
     [ -z "${FFMPEG_BIN}" ] || export TRACKFERRY_FFMPEG="${FFMPEG_BIN}"

@@ -36,7 +36,7 @@ internal data class PlaylistSong(val ref: SongRef, val title: String) {
 
 /**
  * 选一张歌单把歌加进去，和网页「加入歌单」同一套规矩：
- * 曲库的歌哪张都能加；在线歌只有下载入库开着并允许自动加歌单时，才能加进飞牛等曲库服务器的歌单（先下载入库再加），否则只列本地歌单。
+ * 曲库的歌哪张都能加；在线歌只有转存开着并允许自动加歌单时，才能加进飞牛等曲库服务器的歌单（先转存再加），否则只列本地歌单。
  * 只读的歌单（同步来的、榜单）不列。
  */
 @Composable
@@ -69,7 +69,7 @@ internal fun TvPlaylistPicker(nas: NasConnection, song: PlaylistSong, onResult: 
                 val bad = targets.firstOrNull { !it.ok }
                 when {
                     bad != null -> error = bad.message.ifBlank { "没能加入「${item.title}」" }
-                    targets.any { it.status == "queued" } -> onResult("正在下载《${song.title}》到曲库，入库后自动加入「${item.title}」")
+                    targets.any { it.status == "queued" } -> onResult("正在转存《${song.title}》到曲库，入库后自动加入「${item.title}」")
                     targets.any { it.status == "changed" } -> onResult("已加入「${item.title}」")
                     else -> onResult("「${item.title}」里已经有这首歌")
                 }

@@ -47,7 +47,7 @@ services:
       # 数据库、登录凭据和设置都在这里。升级、重建容器都不会丢，备份也只需要备份它
       - ./data:/data
       # 可选：音乐文件夹当曲库，能和其他曲库同时开。几个文件夹就挂到 /music 下的不同名字。
-      # 要把「下载到曲库」的歌存进来，就去掉末尾的 :ro。详见 docs/configuration.md
+      # 要把「转存到曲库」的歌存进来，就去掉末尾的 :ro。详见 docs/configuration.md
       # - /vol1/1000/Music:/music:ro
       # 可选：缓存放到别的盘（比如机械盘），不写就在 data/cache。上限和位置在「设置 → 缓存与空间」里改
       # - /vol2/1000/Cache:/cache

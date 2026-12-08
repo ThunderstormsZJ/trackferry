@@ -7,16 +7,16 @@ import (
 	"trackferry/internal/acquire"
 )
 
-// tvListRoutes 是电视端收藏在线歌、加歌单、下载入库用到的接口，
+// tvListRoutes 是电视端收藏在线歌、加歌单、转存用到的接口，
 // 与网页同一份逻辑；电视只拿到歌和任务的状态，不带下载目录、文件路径这些。
 func (s *Server) tvListRoutes(mux *http.ServeMux) {
 	auth := func(method, path string, h http.HandlerFunc) { mux.Handle(method+" "+tvAPI+path, s.tvAuth(h)) }
 	// 在线歌的收藏，和网页的红心同一份
 	auth("GET", "/online/favorite", s.onlineFavorite)
 	auth("PUT", "/online/favorite", s.onlineFavoriteSet)
-	// 加入一张或几张歌单：曲库的歌、在线歌都行；在线歌加进飞牛等曲库服务器的歌单时先下载入库再加
+	// 加入一张或几张歌单：曲库的歌、在线歌都行；在线歌加进飞牛等曲库服务器的歌单时先转存再加
 	auth("POST", "/lists/playlist-writes", s.writePlaylists)
-	// 下载入库：看能不能下、各首到哪一步了，以及把一首加进队列
+	// 转存：看能不能转存、各首到哪一步了，以及把一首加进队列
 	auth("GET", "/acquire", s.tvAcquire)
 	auth("POST", "/acquire/tasks", s.tvAcquireEnqueue)
 }
@@ -33,11 +33,11 @@ type tvAcquireTask struct {
 	UpdatedMS int64  `json:"updated_ms"`
 }
 
-// tvAcquireView 是电视看得到的下载入库概况。
+// tvAcquireView 是电视看得到的转存概况。
 type tvAcquireView struct {
 	On           bool            `json:"on"`            // 服务开着
 	Ready        bool            `json:"ready"`         // 存放位置和 Subsonic 服务器都就绪，能下
-	AutoPlaylist bool            `json:"auto_playlist"` // 在线歌可以加进曲库服务器的歌单（先下载入库再加）
+	AutoPlaylist bool            `json:"auto_playlist"` // 在线歌可以加进曲库服务器的歌单（先转存再加）
 	Error        string          `json:"error,omitempty"`
 	Via          string          `json:"via,omitempty"` // 经哪台下：「名字」，几台时「名字」等 N 台
 	Tasks        []tvAcquireTask `json:"tasks"`
@@ -67,16 +67,16 @@ func tvAcquireOf(o acquire.Overview, on bool) tvAcquireView {
 
 func (s *Server) tvAcquire(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeJSON(w, http.StatusOK, tvAcquireView{Error: "下载入库服务未启用", Tasks: []tvAcquireTask{}})
+		writeJSON(w, http.StatusOK, tvAcquireView{Error: "转存服务未启用", Tasks: []tvAcquireTask{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, tvAcquireOf(s.Acquire.Overview(r.Context()), true))
 }
 
-// tvAcquireEnqueue 把电视上选的歌加进下载入库队列：{"songs":[{"key":…,"title":…,"artist":…,"album":…}]}，一次最多 50 首。
+// tvAcquireEnqueue 把电视上选的歌加进转存队列：{"songs":[{"key":…,"title":…,"artist":…,"album":…}]}，一次最多 50 首。
 func (s *Server) tvAcquireEnqueue(w http.ResponseWriter, r *http.Request) {
 	if s.Acquire == nil {
-		writeError(w, http.StatusNotFound, "no_acquire", "下载入库服务未启用")
+		writeError(w, http.StatusNotFound, "no_acquire", "转存服务未启用")
 		return
 	}
 	var req struct {
@@ -86,7 +86,7 @@ func (s *Server) tvAcquireEnqueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Songs) == 0 || len(req.Songs) > 50 {
-		writeError(w, http.StatusBadRequest, "bad_songs", "单次可提交 1 到 50 首歌曲下载入库")
+		writeError(w, http.StatusBadRequest, "bad_songs", "单次可提交 1 到 50 首歌曲转存")
 		return
 	}
 	tasks, err := s.Acquire.Enqueue(r.Context(), req.Songs, nil, nil)

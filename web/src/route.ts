@@ -37,7 +37,7 @@ export const brandOf = (source: string): string | undefined => brands[source];
 export const badgeOf = (source: string): string | undefined => badges[source];
 export const isServer = (name: string) => name.startsWith('subsonic-');
 
-/** 下载到曲库从哪几台下：一台写「名字」，几台写「名字」等 N 台，还不知道时写音乐服务器。 */
+/** 转存到曲库从哪几台下：一台写「名字」，几台写「名字」等 N 台，还不知道时写音乐服务器。 */
 export function serversSaid(): string {
   const on = Object.keys(named).filter((k) => isServer(k) && serverOn[k] !== false);
   if (!on.length) return '音乐服务器';

@@ -812,7 +812,7 @@ function MissingPage({ navigate }: { navigate: Nav }) {
       const r = await api.enqueueAcquire([{ title: s.title, artist: s.artist }]);
       setAcq(r.overview);
       acquireChanged();
-      say({ tone: 'ok', text: `《${s.title}》已加入下载队列` });
+      say({ tone: 'ok', text: `《${s.title}》已加入转存队列` });
     } catch (e) {
       say({ tone: 'bad', text: (e as ApiError).message });
     } finally {
@@ -826,7 +826,7 @@ function MissingPage({ navigate }: { navigate: Nav }) {
       const r = await api.enqueueMissing(50);
       setAcq(r.overview);
       acquireChanged();
-      say({ tone: 'ok', text: r.queued ? `${r.queued} 首缺歌已加入下载队列` : '没有要补的缺歌' });
+      say({ tone: 'ok', text: r.queued ? `${r.queued} 首缺歌已加入转存队列` : '没有要补的缺歌' });
     } catch (e) {
       say({ tone: 'bad', text: (e as ApiError).message });
     } finally {
@@ -872,7 +872,7 @@ function MissingPage({ navigate }: { navigate: Nav }) {
                   <span><b>{s.title}</b><small>{[s.artist || '没有歌手信息', s.plays > 0 && `放过 ${s.plays} 次`, s.last_ms > 0 && day(s.last_ms), s.lists?.length && `在网易云歌单${s.lists.map((l) => `“${l}”`).join('')}里`].filter(Boolean).join('　')}</small></span>
                 </button>
                 {acq?.status.ready && (
-                  <button type="button" className="lack-dl" disabled={!!busyKey} onClick={() => void fillOne(s)} aria-label={`下载《${s.title}》到曲库`} title="下载到曲库">
+                  <button type="button" className="lack-dl" disabled={!!busyKey} onClick={() => void fillOne(s)} aria-label={`转存《${s.title}》到曲库`} title="转存到曲库">
                     {busyKey === k ? <span className="spinner spinner-tiny" /> : downloadIcon}
                   </button>
                 )}

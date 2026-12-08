@@ -116,9 +116,9 @@ export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title
       onClose();
       if (changed) listsChanged();
       if (queued > 0 && changed > 0) {
-        say({ tone: 'ok', text: `已加入本地歌单，正在下载，入库后同步到「${name}」` });
+        say({ tone: 'ok', text: `已加入本地歌单，正在转存，入库后同步到「${name}」` });
       } else if (queued > 0) {
-        say({ tone: 'ok', text: `正在下载《${title}》到曲库，入库后自动加入「${name}」` });
+        say({ tone: 'ok', text: `正在转存《${title}》到曲库，入库后自动加入「${name}」` });
       } else {
         say({ tone: 'ok', text: changed ? `已加入${targets.length > 1 ? `${targets.length} 张` : ''}「${name}」歌单` : `「${name}」里已经有这首歌` });
       }
@@ -145,7 +145,7 @@ export function AddToSheet({ song, title, onClose, say }: { song: SongRef; title
         <WriteResults targets={report.targets} />
         {failed.length > 0 && <div className="card-actions"><button type="button" className="btn btn-small" disabled={busy} onClick={() => put(report.name, failed, report.targets)}>重试失败的位置</button></div>}
       </> : <>
-        {online && <p className="sheet-note">{canRemoteAcquire ? `选曲库服务器的歌单时，先经${said}下载入库再加入。` : '在线歌曲可加入 TrackFerry 本地歌单。'}</p>}
+        {online && <p className="sheet-note">{canRemoteAcquire ? `选曲库服务器的歌单时，先经${said}转存再加入。` : '在线歌曲可加入 TrackFerry 本地歌单。'}</p>}
         {(!online || canRemoteAcquire) && locations.length > 1 && !making && <ListSourcePicker sources={[{ id: 'all', name: '全部歌单' }, ...locations]} value={source} onChange={setSource} disabled={busy} />}
         {(data?.unavailable?.length ?? 0) > 0 && <p className="sheet-note">{data!.unavailable!.map((entry) => entry.name).join('、')}的歌单暂时读不到。</p>}
         {!data && !error && <p className="center"><span className="spinner" /></p>}

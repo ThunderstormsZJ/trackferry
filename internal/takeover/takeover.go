@@ -331,6 +331,8 @@ type runner struct {
 	phase     string
 	held      bool // the song does not sound
 	player    *xiaomi.PlayStatus
+	volume    int  // the volume the run put back; kept while the listener pauses
+	holding   bool // a pause is keeping the speaker quiet
 
 	saving bool // a write of the progress is on its way
 	dirty  bool // and there is more to write
@@ -398,7 +400,7 @@ func (r *runner) tell() {
 func (r *runner) status() (xiaomi.PlayStatus, error) {
 	p, err := r.e.sp.PlayStatus(r.ctx, r.req.DeviceID)
 	if err == nil {
-		if r.e.calm(r.req.DeviceID) {
+		if r.e.calm(r.req.DeviceID) && !r.holding {
 			r.e.learn(r.req.DeviceID, p.Volume)
 		}
 		r.player = &p
@@ -496,6 +498,9 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 			return // the newer run keeps the mute and finds the volume to come back to
 		}
 		v, err := e.putBack(dev, volume)
+		if err == nil && v > 0 {
+			r.volume = v
+		}
 		r.step(StepRestore, err == nil, fmt.Sprintf("音量 %d %s", v, describe(err)))
 	}
 	defer restore()
@@ -521,6 +526,9 @@ func (e *Engine) execute(ctx context.Context, req Request, run *store.TakeoverRu
 	}
 	if !muted {
 		letGo()
+		if r.volume <= 0 {
+			r.volume = e.volume(dev)
+		}
 	}
 
 	cancelled := func() bool {

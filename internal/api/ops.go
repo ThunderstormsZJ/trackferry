@@ -8,13 +8,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"trackferry/internal/acquire"
+	"trackferry/internal/library"
 	"trackferry/internal/logx"
+	"trackferry/internal/online"
+	"trackferry/internal/space"
 	"trackferry/internal/store"
+	"trackferry/internal/takeover"
 	"trackferry/internal/xiaomi"
 )
 
@@ -211,14 +218,7 @@ type configBackup struct {
 	Devices       []configBackupDevice       `json:"devices"`
 	Subsonic      []configBackupSub          `json:"subsonic"`
 	Alarms        []configBackupAlarm        `json:"alarms,omitempty"`
-	EnvHints      *configBackupEnvHints      `json:"env_hints,omitempty"`
 	Credentials   map[string]json.RawMessage `json:"credentials,omitempty"`
-}
-
-type configBackupEnvHints struct {
-	DataDir      string                  `json:"data_dir,omitempty"`
-	CacheDisk    string                  `json:"cache_disk,omitempty"`
-	SubsonicURLs []configBackupSubURLRef `json:"subsonic_urls,omitempty"`
 }
 
 type configBackupSubURLRef struct {
@@ -230,8 +230,6 @@ type configBackupSubURLRef struct {
 type configImportOptions struct {
 	RestoreCredentials bool              `json:"restore_credentials"`
 	SubsonicURLMap     map[string]string `json:"subsonic_url_map,omitempty"`
-	OldPathPrefix      string            `json:"old_path_prefix,omitempty"`
-	NewPathPrefix      string            `json:"new_path_prefix,omitempty"`
 }
 
 type configImportEnvelope struct {
@@ -312,18 +310,47 @@ type configBackupAlarm struct {
 	FallbackTone  bool   `json:"fallback_tone"`
 }
 
-// isExportableSetting 过滤掉敏感凭据或与单机路径/公网地址强绑定的设置键。
-func isExportableSetting(k string) bool {
-	kl := strings.ToLower(strings.TrimSpace(k))
-	if kl == "" {
-		return false
+// 能随备份带走的设置：只收用户自己调的偏好，每项都校验取值。播放进度、初始化标记、按本机音箱或歌曲编号
+// 记的状态、本机磁盘位置、依赖已连账号的曲库来源顺序都不带——换到另一台机器上它们要么没意义，要么会指错。
+var onOff = func(v string) bool { return v == "on" || v == "off" }
+
+var portableSettings = map[string]func(string) bool{
+	"library.every_minutes": func(v string) bool {
+		n, err := strconv.Atoi(v)
+		return err == nil && slices.Contains(library.Minutes, n)
+	},
+	"library.fill":             onOff,
+	"library.folder":           onOff,
+	CastMP3Setting:             func(v string) bool { return v == "" || v == "1" },
+	"online.quality":           func(v string) bool { return v == string(online.Standard) || v == string(online.High) },
+	SettingCache:               func(v string) bool { n, err := strconv.Atoi(v); return err == nil && space.Valid(n) },
+	SettingSongs:               onOff,
+	takeover.SettingSingle:     onOff,
+	takeover.SettingPool:       func(v string) bool { return v == "library" || v == "favorites" },
+	takeover.SettingHours:      func(v string) bool { n, err := strconv.Atoi(v); return err == nil && n >= 0 && n <= 24 },
+	"acquire.auto_favorite":    onOff,
+	"acquire.auto_playlist":    onOff,
+	"acquire.auto_scan":        onOff,
+	"acquire.embed_tags":       onOff,
+	"acquire.embed_cover":      onOff,
+	"acquire.embed_lyrics":     onOff,
+	"acquire.lrc":              onOff,
+	"acquire.save_album_cover": onOff,
+	"acquire.layout": func(v string) bool {
+		return slices.Contains([]string{acquire.LayoutFlat, acquire.LayoutTitleFirst, acquire.LayoutArtistDir, acquire.LayoutNested, acquire.LayoutTrackNested}, v)
+	},
+	"acquire.prefer_quality":   func(v string) bool { return v == acquire.QualityLossless || v == acquire.QualityHigh },
+	"acquire.duplicate_policy": func(v string) bool { return v == acquire.DuplicateSkip || v == acquire.DuplicateUpgrade },
+}
+
+var onlineSourceName = regexp.MustCompile(`^source\.[a-z0-9_-]{1,32}$`)
+
+// portableSetting 报告一项设置能不能随备份导出、导入。
+func portableSetting(k, v string) bool {
+	if ok, known := portableSettings[k]; known {
+		return ok(v)
 	}
-	for _, skip := range []string{"password", "secret", "token", "cookie", "public_url", "private", "setup", "place", "dir", "path", "disk"} {
-		if strings.Contains(kl, skip) {
-			return false
-		}
-	}
-	return true
+	return onlineSourceName.MatchString(k) && onOff(v)
 }
 
 // configExport 导出配置备份 JSON；支持通过查询参数自主勾选是否包含设置/音箱/Subsonic/闹钟/账号凭据。
@@ -351,7 +378,7 @@ func (s *Server) configExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for k, v := range rawSettings {
-			if isExportableSetting(k) {
+			if portableSetting(k, v) {
 				filtered[k] = v
 			}
 		}
@@ -376,7 +403,6 @@ func (s *Server) configExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bSubs := []configBackupSub{}
-	subURLs := []configBackupSubURLRef{}
 	if s.Subsonic != nil {
 		for _, sv := range s.Subsonic.Servers() {
 			if incSubsonic {
@@ -388,9 +414,6 @@ func (s *Server) configExport(w http.ResponseWriter, r *http.Request) {
 					CastMP3: sv.CastMP3,
 					Badge:   sv.Badge,
 				})
-			}
-			if sv.URL != "" {
-				subURLs = append(subURLs, configBackupSubURLRef{ID: sv.ID, Name: sv.Name, URL: sv.URL})
 			}
 		}
 	}
@@ -452,12 +475,7 @@ func (s *Server) configExport(w http.ResponseWriter, r *http.Request) {
 		Devices:       bDevs,
 		Subsonic:      bSubs,
 		Alarms:        bAlarms,
-		EnvHints: &configBackupEnvHints{
-			DataDir:      s.Config.DataDir,
-			CacheDisk:    s.CacheDisk,
-			SubsonicURLs: subURLs,
-		},
-		Credentials: creds,
+		Credentials:   creds,
 	}
 
 	filename := fmt.Sprintf("trackferry-backup-%s.json", time.Now().Format("20060102-150405"))
@@ -496,13 +514,17 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 校验设置键，过滤敏感项
+	// 只收白名单里取值合法的设置，其余跳过并告诉用户
 	safeSettings := make(map[string]string, len(in.Settings))
+	skippedSettings := []string{}
 	for k, v := range in.Settings {
-		if isExportableSetting(k) {
+		if portableSetting(k, v) {
 			safeSettings[k] = v
+		} else {
+			skippedSettings = append(skippedSettings, k)
 		}
 	}
+	slices.Sort(skippedSettings)
 
 	// 校验设备字段
 	for _, bd := range in.Devices {
@@ -625,31 +647,36 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 	var toCreateAlarms []store.Alarm
 	var toUpdateAlarms []store.Alarm
 	for _, ba := range in.Alarms {
+		label := firstNonEmpty(strings.TrimSpace(ba.Name), "未命名闹钟")
 		d, ok := matchDevice(ba.DeviceName, ba.Hardware)
-		if !ok || ba.Hour < 0 || ba.Hour > 23 || ba.Minute < 0 || ba.Minute > 59 || ba.SourceKind == "" {
-			skippedAlarms = append(skippedAlarms, firstNonEmpty(ba.Name, "未命名闹钟"))
+		if !ok {
+			skippedAlarms = append(skippedAlarms, label+"（找不到音箱）")
 			continue
 		}
-		name := firstNonEmpty(strings.TrimSpace(ba.Name), "导入的闹钟")
 		a := store.Alarm{
-			Name:          name,
+			Name:          ba.Name,
 			Enabled:       false, // 安全起见，导入后默认关闭
 			DeviceID:      d.DeviceID,
 			Hour:          ba.Hour,
 			Minute:        ba.Minute,
-			RepeatKind:    firstNonEmpty(ba.RepeatKind, "weekdays"),
+			RepeatKind:    ba.RepeatKind,
 			WeekdaysMask:  ba.WeekdaysMask,
 			SourceKind:    ba.SourceKind,
-			SourceRef:     firstNonEmpty(ba.SourceRef, "{}"),
+			SourceRef:     ba.SourceRef,
 			SourceLabel:   ba.SourceLabel,
 			Shuffle:       ba.Shuffle,
-			EndMode:       firstNonEmpty(ba.EndMode, "once"),
-			EndValue:      max(1, ba.EndValue),
+			EndMode:       ba.EndMode,
+			EndValue:      ba.EndValue,
 			Volume:        ba.Volume,
 			RestoreVolume: ba.RestoreVolume,
-			ConflictMode:  firstNonEmpty(ba.ConflictMode, "interrupt"),
+			ConflictMode:  ba.ConflictMode,
 			FallbackTone:  ba.FallbackTone,
 		}
+		if _, msg := normalizeAlarm(&a); msg != "" {
+			skippedAlarms = append(skippedAlarms, label+"（"+msg+"）")
+			continue
+		}
+		name := a.Name
 		if existID, found := findExistingAlarm(d.DeviceID, name, ba.Hour, ba.Minute); found {
 			a.ID = existID
 			toUpdateAlarms = append(toUpdateAlarms, a)
@@ -667,19 +694,6 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	restoredCreds := []string{}
-	rewrittenPaths := 0
-
-	// 若用户填写了路径前缀映射，对设置中的路径值执行改写
-	oldPre := strings.TrimRight(strings.TrimSpace(opts.OldPathPrefix), "/")
-	newPre := strings.TrimRight(strings.TrimSpace(opts.NewPathPrefix), "/")
-	if oldPre != "" && newPre != "" && oldPre != newPre {
-		for k, v := range safeSettings {
-			if strings.HasPrefix(v, oldPre) {
-				safeSettings[k] = newPre + strings.TrimPrefix(v, oldPre)
-				rewrittenPaths++
-			}
-		}
-	}
 
 	if !dryRun {
 		if err := s.Store.SetSettings(ctx, safeSettings); err != nil {
@@ -737,21 +751,13 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		s.Log.Info("配置　已导入备份", "设置数", len(safeSettings), "音箱数", len(appliedDevices), "Subsonic数", len(appliedSub), "闹钟数", len(importedAlarms), "凭据数", len(restoredCreds))
 	}
 
-	envDiff := map[string]any{
-		"cur_data_dir":   s.Config.DataDir,
-		"cur_cache_disk": s.CacheDisk,
-	}
-	if in.EnvHints != nil {
-		envDiff["old_data_dir"] = in.EnvHints.DataDir
-		envDiff["old_cache_disk"] = in.EnvHints.CacheDisk
-		envDiff["subsonic_urls"] = in.EnvHints.SubsonicURLs
-		envDiff["path_changed"] = (in.EnvHints.DataDir != "" && in.EnvHints.DataDir != s.Config.DataDir) ||
-			(in.EnvHints.CacheDisk != "" && in.EnvHints.CacheDisk != s.CacheDisk)
-	}
+	// Subsonic 地址只在备份带了凭据时才有，从凭据里读出来供换地址
+	subURLs := subsonicURLsOf(in.Credentials["subsonic.json"])
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dry_run":             dryRun,
 		"applied_settings":    len(safeSettings),
+		"skipped_settings":    skippedSettings,
 		"applied_devices":     appliedDevices,
 		"skipped_devices":     skippedDevices,
 		"applied_subsonic":    appliedSub,
@@ -761,10 +767,28 @@ func (s *Server) configImport(w http.ResponseWriter, r *http.Request) {
 		"has_credentials":     len(credItems) > 0,
 		"credential_items":    credItems,
 		"restored_creds":      restoredCreds,
-		"rewritten_paths":     rewrittenPaths,
-		"restart_recommended": len(restoredCreds) > 0,
-		"env_diff":            envDiff,
+		"restart_recommended": !dryRun && (len(restoredCreds) > 0 || len(safeSettings) > 0),
+		"subsonic_urls":       subURLs,
 	})
+}
+
+// subsonicURLsOf 从备份里的 Subsonic 凭据读出每台服务器的地址。
+func subsonicURLsOf(raw json.RawMessage) []configBackupSubURLRef {
+	var list []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}
+	out := []configBackupSubURLRef{}
+	if len(raw) == 0 || json.Unmarshal(raw, &list) != nil {
+		return out
+	}
+	for _, it := range list {
+		if it.ID != "" && it.URL != "" {
+			out = append(out, configBackupSubURLRef{ID: it.ID, Name: it.Name, URL: it.URL})
+		}
+	}
+	return out
 }
 
 func rewriteSubsonicURLs(raw []byte, urlMap map[string]string) []byte {

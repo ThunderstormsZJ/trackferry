@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -56,8 +59,15 @@ func runPreview() error {
 	}
 	defer st.Close()
 
-	// 预置演示管理员密码：trackferry123
-	hash, salt, err := auth.Hash("trackferry123")
+	// 预置演示管理员密码，默认 123456，可用 TRACKFERRY_PREVIEW_PASSWORD 覆盖
+	password := os.Getenv("TRACKFERRY_PREVIEW_PASSWORD")
+	if password == "" {
+		password = "123456"
+	}
+	// 演示服绕过正式环境的 8 位下限，直接派生哈希；正式程序仍走 auth.Hash 的长度检查。
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	hash, err := pbkdf2.Key(sha256.New, password, salt, auth.Iterations, 32)
 	if err != nil {
 		return err
 	}
@@ -101,7 +111,12 @@ func runPreview() error {
 	hub := live.New()
 
 	// 预置音乐闹钟服务（模拟响铃 30 秒，支持真实点「试听 / 延后 5 分钟 / 立即停止」）
+	// 先放一份简化的元旦安排让闹钟页立刻有日历可查；「立即更新」与定时更新照常去公开来源拉真实放假安排
 	cal := alarm.NewCalendar("")
+	go cal.Run(ctx, log)
+	for _, y := range []int{time.Now().Year(), time.Now().Year() + 1} {
+		_ = cal.Load(y, []byte(fmt.Sprintf(`{"year":%d,"days":[{"name":"元旦","date":"%d-01-01","isOffDay":true}]}`, y, y)))
+	}
 	alSvc := alarm.NewService(st, cal, log)
 	alSvc.StopDevice = func(_ context.Context, devID string) {
 		log.Info("闹钟　模拟停止音箱播放", "设备", devID)
@@ -196,7 +211,7 @@ func runPreview() error {
 	fmt.Println("────────────────────────────────────────────────────")
 	fmt.Println("  TrackFerry 虚构数据预览服务已启动")
 	fmt.Println("  地址：http://127.0.0.1:18561")
-	fmt.Println("  登录密码：trackferry123")
+	fmt.Println("  登录密码：" + password)
 	fmt.Println("  已预置：3 台虚构音箱、3 条闹钟、虚构曲库与实时日志")
 	fmt.Println("  动效演示：本机取流模拟 3.4s 慢加载；推歌/切输出模拟 1.8s 摆渡")
 	fmt.Println("────────────────────────────────────────────────────")
@@ -211,6 +226,12 @@ func runPreview() error {
 func wrapPreviewMotion(next http.Handler, lib *library.Library, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		// 0. 虚构赞赏进度与同路人演示数据（全部为虚构内容，便于本地验收 Funding 与同路人页）
+		if r.Method == http.MethodGet && p == "/api/about/funding" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"raised":1280,"backers":18,"from":"self","goals":[{"at":2000,"title":"Android 原生客户端","detail":"原生播放内核、锁屏控制、后台保活与离线缓存"},{"at":4000,"title":"iOS 原生客户端","detail":"SwiftUI + AVPlayer 原生体验，CarPlay 与灵动岛"}],"partners":[{"id":1,"name":"渡口听风","amount":20000,"count":2,"message":"小爱终于能听本地无损了","first_at":"2026-01-08","last_at":"2026-03-15"},{"id":2,"name":"青岚","amount":12800,"count":1,"message":"期待原生端","first_at":"2026-01-19","last_at":"2026-01-19"},{"id":3,"name":"灯塔守夜人","amount":10000,"count":1,"message":"界面很舒服","first_at":"2026-02-02","last_at":"2026-02-02"},{"id":4,"name":"山海远客","amount":6600,"count":1,"message":"加油","first_at":"2026-02-14","last_at":"2026-02-14"},{"id":5,"name":"晚潮","amount":5000,"count":1,"first_at":"2026-03-01","last_at":"2026-03-01"},{"id":6,"name":"松风","amount":5000,"count":1,"message":"祝越来越好","first_at":"2026-03-10","last_at":"2026-03-10"}]}`))
+			return
+		}
 		// 1. 本机慢取流模拟（仅延迟首包，便于验收双弧流光环、进度条流光轨与 0.6s/3.0s 阶梯提示）
 		if r.Method == http.MethodGet && p == "/api/here/audio" {
 			rng := r.Header.Get("Range")

@@ -7,6 +7,7 @@ import {
   type AlarmEndMode,
   type AlarmPreviewItem,
   type AlarmRepeat,
+  type CalendarStatus,
   type ChartPlatform,
   type Device,
   type ListInfo,
@@ -121,7 +122,8 @@ export function AlarmsPanel({
   onRescan?: () => void;
 }) {
   const [alarms, setAlarms] = useState<Alarm[]>([]);
-  const [years, setYears] = useState<number[]>([]);
+  const [cal, setCal] = useState<CalendarStatus>({ years: [] });
+  const [calBusy, setCalBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Alarm | 'new' | null>(null);
@@ -132,13 +134,27 @@ export function AlarmsPanel({
     if (createTick > 0) setEditing('new');
   }, [createTick]);
 
+  const refreshCal = async () => {
+    setCalBusy(true);
+    try {
+      const st = await api.refreshCalendar();
+      setCal(st);
+      if (!st.error) say({ tone: 'ok', text: '法定调休日历已是最新' });
+      void load();
+    } catch (e) {
+      say({ tone: 'bad', text: (e as ApiError).message });
+    } finally {
+      setCalBusy(false);
+    }
+  };
+
   const load = useCallback(async () => {
     try {
       const r = await api.alarms();
       const list = r.alarms ?? [];
       setAlarms(list);
       onCount?.(list.length);
-      setYears(r.years ?? []);
+      setCal(r.calendar ?? { years: r.years ?? [] });
       setError(null);
     } catch (e) {
       setError((e as ApiError).message);
@@ -290,7 +306,17 @@ export function AlarmsPanel({
 
       <p className="spk-foot muted">
         独立于小爱自带闹钟，需 NAS 与音箱在线；响铃时说「停止播放」或「关闭闹钟」即可停播，不触发随机连播。
-        {years.length > 0 && <> 已内置 {years.join(' / ')} 年法定调休日历。</>}
+      </p>
+      <p className="spk-foot muted alarm-cal">
+        <span>
+          {cal.years.length > 0 ? <>法定调休日历：已有 {cal.years.join(' / ')} 年</> : <>还没拿到法定调休日历，法定工作日闹钟暂按普通周一到周五响</>}
+          {cal.checked_at && <>，{new Date(cal.checked_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 查过</>}
+          。数据来自开源项目 holiday-cn，跟着国务院放假通知自动更新。
+          {cal.error && <small className="field-error">上次更新没成功：{cal.error}</small>}
+        </span>
+        <button type="button" className="btn btn-small" disabled={calBusy} onClick={refreshCal}>
+          {calBusy ? '更新中…' : '立即更新'}
+        </button>
       </p>
 
       {editing && (

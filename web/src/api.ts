@@ -152,25 +152,15 @@ export interface LogEntry {
   attrs?: Record<string, string>;
 }
 
-export interface ConfigImportEnvDiff {
-  old_data_dir?: string;
-  cur_data_dir?: string;
-  old_cache_disk?: string;
-  cur_cache_disk?: string;
-  path_changed?: boolean;
-  subsonic_urls?: { id: string; name: string; url: string }[];
-}
-
 export interface ConfigImportOptions {
   restore_credentials?: boolean;
   subsonic_url_map?: Record<string, string>;
-  old_path_prefix?: string;
-  new_path_prefix?: string;
 }
 
 export interface ConfigImportReport {
   dry_run: boolean;
   applied_settings: number;
+  skipped_settings?: string[];
   applied_devices: string[];
   skipped_devices: string[];
   applied_subsonic: string[];
@@ -180,14 +170,19 @@ export interface ConfigImportReport {
   has_credentials?: boolean;
   credential_items?: string[];
   restored_creds?: string[];
-  rewritten_paths?: number;
   restart_recommended?: boolean;
-  env_diff?: ConfigImportEnvDiff;
+  subsonic_urls?: { id: string; name: string; url: string }[];
 }
 
 export type AlarmRepeat = 'once' | 'weekdays' | 'cn_workday' | 'cn_restday' | 'cn_holiday';
 export type AlarmSourceKind = 'favorites' | 'list' | 'chart' | 'track' | 'online';
 export type AlarmEndMode = 'once' | 'repeat_count' | 'duration';
+
+export interface CalendarStatus {
+  years: number[];
+  checked_at?: string;
+  error?: string;
+}
 
 export interface AlarmPreviewItem {
   date: string;
@@ -980,7 +975,8 @@ export const api = {
   },
   importConfig: (backup: unknown, dryRun = false, options?: ConfigImportOptions) =>
     request<ConfigImportReport>('POST', `/api/config/import${dryRun ? '?dry_run=1' : ''}`, options ? { backup, options } : backup),
-  alarms: () => request<{ alarms: Alarm[]; years: number[] }>('GET', '/api/alarms'),
+  alarms: () => request<{ alarms: Alarm[]; years: number[]; calendar?: CalendarStatus }>('GET', '/api/alarms'),
+  refreshCalendar: () => request<CalendarStatus>('POST', '/api/alarms/calendar/refresh'),
   createAlarm: (a: AlarmDraft) => request<Alarm>('POST', '/api/alarms', a),
   updateAlarm: (id: number, a: AlarmDraft) => request<Alarm>('PUT', `/api/alarms/${id}`, a),
   deleteAlarm: (id: number) => request<{ ok: boolean }>('DELETE', `/api/alarms/${id}`),

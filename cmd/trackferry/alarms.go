@@ -23,6 +23,7 @@ import (
 func setupAlarms(
 	ctx context.Context,
 	dataDir string,
+	holidayURL string,
 	st *store.Store,
 	xm *xiaomi.Manager,
 	engine *takeover.Engine,
@@ -35,6 +36,10 @@ func setupAlarms(
 	log *slog.Logger,
 ) *alarm.Service {
 	cal := alarm.NewCalendar(filepath.Join(dataDir, "holidays"))
+	if holidayURL != "" {
+		cal.Sources = append([]string{holidayURL}, cal.Sources...)
+	}
+	go cal.Run(ctx, log)
 	svc := alarm.NewService(st, cal, log)
 	svc.IsPlaying = engine.Playing
 	svc.GetVolume = func(ctx context.Context, deviceID string) (int, error) {

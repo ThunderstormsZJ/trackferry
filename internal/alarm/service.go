@@ -133,11 +133,8 @@ func (s *Service) tick(ctx context.Context, now time.Time) {
 			continue
 		}
 		ok, _, known := s.Calendar.Matches(now, a.RepeatKind, a.WeekdaysMask)
-		if !known {
-			if s.Log != nil {
-				s.Log.Warn("闹钟　法定日历缺少当年数据，暂跳过", "闹钟", a.Name, "年份", now.Year())
-			}
-			continue
+		if !known && s.Log != nil {
+			s.Log.Warn("闹钟　法定日历缺少当年数据，按普通周末兜底", "闹钟", a.Name, "年份", now.Year(), "响铃", ok)
 		}
 		if !ok {
 			continue
@@ -238,7 +235,27 @@ func (s *Service) Snooze(ctx context.Context, id int64, delay time.Duration) err
 		hasPrevVol: run.hasPrevVol,
 	}
 	nextRun.snooze = time.AfterFunc(delay, func() {
-		s.trigger(context.Background(), a, isTest)
+		// 延后期间闹钟可能被改过、关掉或删掉：再响前按最新的设置来
+		cur := a
+		if s.Store != nil {
+			latest, err := s.Store.Alarm(context.Background(), id)
+			if err != nil || !latest.Enabled && !isTest {
+				s.mu.Lock()
+				if s.active[id] == nextRun {
+					delete(s.active, id)
+					if s.byDev[devID] == id {
+						delete(s.byDev, devID)
+					}
+				}
+				s.mu.Unlock()
+				if s.Log != nil {
+					s.Log.Info("闹钟　延后期间已关闭或删除，不再响", "闹钟", a.Name)
+				}
+				return
+			}
+			cur = latest
+		}
+		s.trigger(context.Background(), cur, isTest)
 	})
 	s.active[id] = nextRun
 	s.byDev[devID] = id
@@ -354,12 +371,21 @@ func (s *Service) trigger(parentCtx context.Context, a store.Alarm, isTest bool)
 	}
 
 	s.mu.Lock()
-	if old, ok := s.active[a.ID]; ok && old.snooze != nil {
-		old.snooze.Stop()
+	var oldCancel context.CancelFunc
+	if old, ok := s.active[a.ID]; ok {
+		if old.snooze != nil {
+			old.snooze.Stop()
+		}
+		// 同一闹钟正在响（如响铃中又点了试听）：结束旧的一轮，免得两路循环同时推歌
+		old.stopped = true
+		oldCancel = old.cancel
 	}
 	s.active[a.ID] = run
 	s.byDev[d.DeviceID] = a.ID
 	s.mu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
 
 	shouldRestore := true
 	defer func() {

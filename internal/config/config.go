@@ -35,6 +35,9 @@ type Config struct {
 	// MP3CacheMB is no longer used: converted songs count toward the one cache limit set on the
 	// settings page. Read still, so that old files and environments keep working.
 	MP3CacheMB int `yaml:"mp3_cache_mb"`
+	// HolidayURL is a further place for the yearly Chinese holiday schedule, tried before the
+	// public mirrors: a GitHub proxy or one's own static copy, with {year} where the year goes.
+	HolidayURL string `yaml:"holiday_url"`
 }
 
 // fromEnv lets compose.yaml carry the whole configuration.
@@ -50,6 +53,7 @@ func (c *Config) fromEnv() {
 	set("TRACKFERRY_FEINIU_URL", &c.FeiniuURL)
 	set("TRACKFERRY_MUSIC_DIR", &c.MusicDir)
 	set("TRACKFERRY_FFMPEG", &c.FFmpeg)
+	set("TRACKFERRY_HOLIDAY_URL", &c.HolidayURL)
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("TRACKFERRY_MP3_CACHE_MB"))); err == nil && n > 0 {
 		c.MP3CacheMB = n
 	}
@@ -133,6 +137,12 @@ func (c Config) Validate() error {
 			if _, err := ListenPort(u.Host); err != nil {
 				errs = append(errs, fmt.Errorf("TRACKFERRY_FEINIU_URL: %w", err))
 			}
+		}
+	}
+	if c.HolidayURL != "" {
+		u, err := url.Parse(strings.ReplaceAll(c.HolidayURL, "{year}", "2026"))
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || !strings.Contains(c.HolidayURL, "{year}") {
+			errs = append(errs, errors.New("TRACKFERRY_HOLIDAY_URL: want an HTTP or HTTPS address with {year} in it, like https://example.com/holiday-cn/{year}.json"))
 		}
 	}
 	if c.DataDir == "" {

@@ -1,10 +1,19 @@
 package alarm
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,81 +38,72 @@ type holidayYearFile struct {
 	Days []holidayDay `json:"days"`
 }
 
-// Calendar 提供中国大陆法定节假日与调休日历查询（内置 2026 年离线数据，支持缓存扩展）。
-type Calendar struct {
-	mu    sync.RWMutex
-	dir   string
-	years map[int]map[string]holidayDay
+// HolidaySources 是法定放假安排的公开来源：开源项目 NateScarlet/holiday-cn 按国务院办公厅通知自动更新的
+// 逐年 JSON，{year} 换成年份。两个 jsDelivr 节点在国内大多能连上其一，都不行再走 GitHub 原地址；
+// 网络都不通时可在配置里加自己的 GitHub 加速或静态文件地址（holiday_url），排在最前面试。
+var HolidaySources = []string{
+	"https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json",
+	"https://fastly.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{year}.json",
+	"https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{year}.json",
 }
 
-// NewCalendar 初始化日历；dir 非空时会加载其中已有年份缓存（如 2027.json）。
+// CalendarStatus 是日历数据的现状，给闹钟页显示。
+type CalendarStatus struct {
+	Years     []int     `json:"years"`
+	CheckedAt time.Time `json:"checked_at,omitzero"`
+	Error     string    `json:"error,omitempty"`
+}
+
+// Calendar 提供中国大陆法定节假日与调休日历查询。数据不内置：启动后从 HolidaySources 拉今年和明年的
+// 放假安排，存进 dir 下的 <年>.json，之后定时再查；拉不到时用 dir 里上次存下的。
+type Calendar struct {
+	mu      sync.RWMutex
+	dir     string
+	years   map[int]map[string]holidayDay
+	checked time.Time
+	lastErr string
+
+	Sources []string     // 默认 HolidaySources；{year} 换成年份；测试里换成本地假服务
+	Client  *http.Client // 默认每个来源 10 秒超时
+	Now     func() time.Time
+}
+
+// NewCalendar 初始化日历；dir 非空时先读出其中已缓存的年份（如 2027.json）。
 func NewCalendar(dir string) *Calendar {
 	c := &Calendar{
-		dir:   dir,
-		years: map[int]map[string]holidayDay{},
+		dir:     dir,
+		years:   map[int]map[string]holidayDay{},
+		Sources: slices.Clone(HolidaySources),
+		Client:  &http.Client{Timeout: 10 * time.Second},
+		Now:     time.Now,
 	}
-	c.loadBuiltin()
 	if dir != "" {
 		c.loadDir(dir)
 	}
 	return c
 }
 
-func (c *Calendar) loadBuiltin() {
-	// 2026 年中国大陆法定节假日与调休安排（国务院办公厅通知）。
-	raw2026 := []holidayDay{
-		// 元旦
-		{Name: "元旦", Date: "2026-01-01", IsOff: true},
-		{Name: "元旦", Date: "2026-01-02", IsOff: true},
-		{Name: "元旦", Date: "2026-01-03", IsOff: true},
-		{Name: "元旦调休", Date: "2026-01-04", IsOff: false},
-		// 春节
-		{Name: "春节调休", Date: "2026-02-14", IsOff: false},
-		{Name: "春节", Date: "2026-02-15", IsOff: true},
-		{Name: "春节", Date: "2026-02-16", IsOff: true},
-		{Name: "春节", Date: "2026-02-17", IsOff: true},
-		{Name: "春节", Date: "2026-02-18", IsOff: true},
-		{Name: "春节", Date: "2026-02-19", IsOff: true},
-		{Name: "春节", Date: "2026-02-20", IsOff: true},
-		{Name: "春节", Date: "2026-02-21", IsOff: true},
-		{Name: "春节", Date: "2026-02-22", IsOff: true},
-		{Name: "春节", Date: "2026-02-23", IsOff: true},
-		{Name: "春节调休", Date: "2026-02-28", IsOff: false},
-		// 清明节
-		{Name: "清明节", Date: "2026-04-04", IsOff: true},
-		{Name: "清明节", Date: "2026-04-05", IsOff: true},
-		{Name: "清明节", Date: "2026-04-06", IsOff: true},
-		// 劳动节
-		{Name: "劳动节", Date: "2026-05-01", IsOff: true},
-		{Name: "劳动节", Date: "2026-05-02", IsOff: true},
-		{Name: "劳动节", Date: "2026-05-03", IsOff: true},
-		{Name: "劳动节", Date: "2026-05-04", IsOff: true},
-		{Name: "劳动节", Date: "2026-05-05", IsOff: true},
-		{Name: "劳动节调休", Date: "2026-05-09", IsOff: false},
-		// 端午节
-		{Name: "端午节", Date: "2026-06-19", IsOff: true},
-		{Name: "端午节", Date: "2026-06-20", IsOff: true},
-		{Name: "端午节", Date: "2026-06-21", IsOff: true},
-		// 中秋节
-		{Name: "中秋节", Date: "2026-09-25", IsOff: true},
-		{Name: "中秋节", Date: "2026-09-26", IsOff: true},
-		{Name: "中秋节", Date: "2026-09-27", IsOff: true},
-		// 国庆节
-		{Name: "国庆节调休", Date: "2026-09-20", IsOff: false},
-		{Name: "国庆节", Date: "2026-10-01", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-02", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-03", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-04", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-05", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-06", IsOff: true},
-		{Name: "国庆节", Date: "2026-10-07", IsOff: true},
-		{Name: "国庆节调休", Date: "2026-10-10", IsOff: false},
+// parseYear 校验一年的放假安排：年份对得上、日期都在这一年、至少有一天。
+func parseYear(b []byte, want int) (map[string]holidayDay, error) {
+	var yf holidayYearFile
+	if err := json.Unmarshal(b, &yf); err != nil {
+		return nil, fmt.Errorf("数据不是有效的 JSON：%w", err)
 	}
-	m := make(map[string]holidayDay, len(raw2026))
-	for _, d := range raw2026 {
+	if want != 0 && yf.Year != want {
+		return nil, fmt.Errorf("拿到的是 %d 年的数据，不是 %d 年", yf.Year, want)
+	}
+	if yf.Year < 2000 || len(yf.Days) == 0 {
+		return nil, errors.New("数据里没有放假安排")
+	}
+	m := make(map[string]holidayDay, len(yf.Days))
+	for _, d := range yf.Days {
+		t, err := time.Parse("2006-01-02", d.Date)
+		if err != nil || t.Year() != yf.Year {
+			return nil, fmt.Errorf("日期 %q 不对", d.Date)
+		}
 		m[d.Date] = d
 	}
-	c.years[2026] = m
+	return m, nil
 }
 
 func (c *Calendar) loadDir(dir string) {
@@ -112,21 +112,150 @@ func (c *Calendar) loadDir(dir string) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+		y, err := strconv.Atoi(strings.TrimSuffix(e.Name(), ".json"))
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" || err != nil {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			continue
 		}
-		var yf holidayYearFile
-		if json.Unmarshal(b, &yf) == nil && yf.Year >= 2020 && len(yf.Days) > 0 {
-			m := make(map[string]holidayDay, len(yf.Days))
-			for _, d := range yf.Days {
-				m[d.Date] = d
-			}
-			c.years[yf.Year] = m
+		if m, err := parseYear(b, y); err == nil {
+			c.years[y] = m
 		}
+	}
+}
+
+// errNotYet 表示这一年的放假安排还没公布（来源返回 404）。
+var errNotYet = errors.New("还没公布")
+
+func (c *Calendar) fetch(ctx context.Context, year int) ([]byte, error) {
+	if len(c.Sources) == 0 {
+		return nil, errors.New("没有可用的数据来源")
+	}
+	var errs []error
+	notYet := 0
+	for _, src := range c.Sources {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.ReplaceAll(src, "{year}", strconv.Itoa(year)), nil)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		resp, err := c.Client.Do(req)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s 连不上", req.URL.Host))
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		switch {
+		case resp.StatusCode == http.StatusNotFound:
+			notYet++
+		case resp.StatusCode != http.StatusOK:
+			errs = append(errs, fmt.Errorf("%s 返回 %d", req.URL.Host, resp.StatusCode))
+		case err != nil:
+			errs = append(errs, err)
+		default:
+			return b, nil
+		}
+	}
+	if notYet > 0 && len(errs) == 0 {
+		return nil, errNotYet
+	}
+	return nil, errors.Join(errs...)
+}
+
+// Refresh 拉今年和明年的放假安排；有变化才写缓存。明年还没公布不算错。
+func (c *Calendar) Refresh(ctx context.Context) error {
+	now := c.Now()
+	var errs []error
+	if len(c.Sources) == 0 {
+		errs = append(errs, errors.New("没有可用的数据来源"))
+	}
+	for _, y := range []int{now.Year(), now.Year() + 1} {
+		if len(c.Sources) == 0 {
+			break
+		}
+		b, err := c.fetch(ctx, y)
+		if errors.Is(err, errNotYet) {
+			if y == now.Year() && !c.HasYear(y) {
+				errs = append(errs, fmt.Errorf("%d 年的放假安排在来源里找不到", y))
+			}
+			continue
+		}
+		if err == nil {
+			var m map[string]holidayDay
+			if m, err = parseYear(b, y); err == nil {
+				err = c.keep(y, b, m)
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%d 年：%w", y, err))
+		}
+	}
+	err := errors.Join(errs...)
+	c.mu.Lock()
+	c.checked = now
+	c.lastErr = ""
+	if err != nil {
+		c.lastErr = err.Error()
+	}
+	c.mu.Unlock()
+	return err
+}
+
+func (c *Calendar) keep(year int, raw []byte, m map[string]holidayDay) error {
+	c.mu.Lock()
+	same := maps.Equal(c.years[year], m)
+	c.years[year] = m
+	c.mu.Unlock()
+	if same || c.dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(c.dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(c.dir, ".holiday-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(raw)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(c.dir, strconv.Itoa(year)+".json"))
+}
+
+// Load 收下一年的放假安排（与来源同样的 JSON），校验后存进缓存。
+func (c *Calendar) Load(year int, raw []byte) error {
+	m, err := parseYear(raw, year)
+	if err != nil {
+		return err
+	}
+	return c.keep(year, raw, m)
+}
+
+// Run 启动时拉一次，之后每 12 小时再查（国务院通知多在年底发，半天内就能跟上）；没拉成就 1 小时后再试，
+// 免得 NAS 刚开机网络还没好时错过一整轮。
+func (c *Calendar) Run(ctx context.Context, log *slog.Logger) {
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		next := 12 * time.Hour
+		if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
+			next = time.Hour
+			if log != nil {
+				log.Warn("闹钟　法定日历更新失败，先用已存的，1 小时后再试", "错误", err)
+			}
+		}
+		t.Reset(next)
 	}
 }
 
@@ -138,15 +267,19 @@ func (c *Calendar) HasYear(year int) bool {
 	return ok
 }
 
-// Years 返回已收录的年份列表。
+// Years 返回已收录的年份，从小到大。
 func (c *Calendar) Years() []int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	out := make([]int, 0, len(c.years))
-	for y := range c.years {
-		out = append(out, y)
-	}
-	return out
+	return slices.Sorted(maps.Keys(c.years))
+}
+
+// Status 返回已收录的年份与最近一次更新的结果。
+func (c *Calendar) Status() CalendarStatus {
+	ys := c.Years()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return CalendarStatus{Years: ys, CheckedAt: c.checked, Error: c.lastErr}
 }
 
 // Matches 判断某个日期是否命中指定的重复规则，并返回简要说明（如 "调休补班"、"春节"）。
@@ -164,12 +297,21 @@ func (c *Calendar) Matches(day time.Time, repeatKind string, weekdaysMask int) (
 		c.mu.RLock()
 		ym, has := c.years[day.Year()]
 		c.mu.RUnlock()
+		isWeekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
 		if !has {
-			return false, fmt.Sprintf("尚未收录 %d 年法定日历", day.Year()), false
+			// 没有当年的放假安排时按普通周一到周五 / 周末兜底，known=false 让调用方提示补数据；
+			// 仅法定节假日无从判断，不响。
+			note := fmt.Sprintf("%d 年的放假安排还没拿到，暂按普通周末判断", day.Year())
+			switch repeatKind {
+			case RepeatCNWorkday:
+				return !isWeekend, note, false
+			case RepeatCNRestday:
+				return isWeekend, note, false
+			}
+			return false, fmt.Sprintf("%d 年的放假安排还没拿到", day.Year()), false
 		}
 		key := day.Format("2006-01-02")
 		hd, special := ym[key]
-		isWeekend := day.Weekday() == time.Saturday || day.Weekday() == time.Sunday
 		switch repeatKind {
 		case RepeatCNHoliday:
 			if special && hd.IsOff {
@@ -225,11 +367,8 @@ func (c *Calendar) PreviewNext(now time.Time, hour, minute int, repeatKind strin
 	for i := 0; i < 400 && len(out) < count; i++ {
 		d := start.AddDate(0, 0, i)
 		ok, note, known := c.Matches(d, repeatKind, weekdaysMask)
-		if !known {
-			if warn == "" {
-				warn = note
-			}
-			continue
+		if !known && warn == "" {
+			warn = note
 		}
 		if ok {
 			out = append(out, PreviewItem{

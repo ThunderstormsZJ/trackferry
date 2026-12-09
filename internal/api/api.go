@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	authed("PUT /api/alarms/{id}", s.alarmUpdate)
 	authed("DELETE /api/alarms/{id}", s.alarmDelete)
 	authed("POST /api/alarms/preview", s.alarmPreview)
+	authed("POST /api/alarms/calendar/refresh", s.alarmCalendarRefresh)
 	authed("POST /api/alarms/prepare", s.alarmPrepare)
 	authed("POST /api/alarms/{id}/test", s.alarmTest)
 	authed("POST /api/alarms/{id}/stop", s.alarmStop)

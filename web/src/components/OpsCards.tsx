@@ -281,8 +281,6 @@ function BackupSheet({
   const [applied, setApplied] = useState<ConfigImportReport | null>(null);
   const [restoreCreds, setRestoreCreds] = useState(false);
   const [subURLMap, setSubURLMap] = useState<Record<string, string>>({});
-  const [oldPrefix, setOldPrefix] = useState('');
-  const [newPrefix, setNewPrefix] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -316,8 +314,6 @@ function BackupSheet({
     setPreview(null);
     setRestoreCreds(false);
     setSubURLMap({});
-    setOldPrefix('');
-    setNewPrefix('');
     if (file.size > 4 * 1024 * 1024) {
       setError('备份文件不能超过 4 MB');
       return;
@@ -330,10 +326,6 @@ function BackupSheet({
       setPayload(parsed);
       setFileName(file.name);
       setPreview(rep);
-      if (rep.env_diff?.old_data_dir && rep.env_diff?.cur_data_dir && rep.env_diff.old_data_dir !== rep.env_diff.cur_data_dir) {
-        setOldPrefix(rep.env_diff.old_data_dir);
-        setNewPrefix(rep.env_diff.cur_data_dir);
-      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '备份文件不是合法的 JSON');
     } finally {
@@ -349,13 +341,11 @@ function BackupSheet({
       const rep = await api.importConfig(payload, false, {
         restore_credentials: restoreCreds,
         subsonic_url_map: subURLMap,
-        old_path_prefix: oldPrefix.trim() || undefined,
-        new_path_prefix: newPrefix.trim() || undefined,
       });
       setApplied(rep);
       setPreview(null);
       setPayload(null);
-      onToast({ tone: 'ok', text: rep.restart_recommended ? '已恢复配置与凭据，重启服务后生效' : '配置备份已恢复' });
+      onToast({ tone: 'ok', text: rep.restart_recommended ? '配置已恢复，重启服务后全部生效' : '配置备份已恢复' });
       if (onChanged) await onChanged();
     } catch (err) {
       setError((err as ApiError).message);
@@ -365,7 +355,7 @@ function BackupSheet({
   };
 
   const report = applied ?? preview;
-  const subURLs = report?.env_diff?.subsonic_urls ?? [];
+  const subURLs = report?.subsonic_urls ?? [];
 
   return (
     <Sheet title="配置备份与恢复" onClose={onClose} className="ops-sheet ops-sheet-backup">
@@ -414,7 +404,7 @@ function BackupSheet({
         ) : (
           <div className="ops-import-pane">
             <div className="ops-backup-drop">
-              <p>选择备份 JSON 后会先做整包预检；若换了 NAS、挂载目录或 Subsonic 内网 IP，可在确认恢复前直接填写映射。</p>
+              <p>选择备份 JSON 后会先做整包预检；若一并恢复凭据且 Subsonic 内网地址变了，可在确认恢复前填写新地址。</p>
               <div className="ops-backup-acts">
                 <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => void onFile(e)} />
                 <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={() => fileRef.current?.click()}>
@@ -449,34 +439,23 @@ function BackupSheet({
                   </div>
                 )}
 
-                {preview && (report.env_diff?.path_changed || subURLs.length > 0) && (
+                {preview && restoreCreds && subURLs.length > 0 && (
                   <div className="ops-remap">
-                    <b>换机 / 换路径映射（可选）</b>
-                    {report.env_diff?.path_changed && (
-                      <p className="ops-report-note">
-                        检测到数据目录变化：<code>{report.env_diff.old_data_dir}</code> → <code>{report.env_diff.cur_data_dir}</code>。本机磁盘路径已自动保护，如需同步改写路径前缀可填下方：
-                      </p>
-                    )}
-                    <div className="ops-remap-grid">
-                      <input type="text" placeholder="原路径前缀（如 /vol1/Music）" value={oldPrefix} onChange={(e) => setOldPrefix(e.target.value)} />
-                      <input type="text" placeholder="新路径前缀（如 /mnt/music）" value={newPrefix} onChange={(e) => setNewPrefix(e.target.value)} />
+                    <b>Subsonic 换地址（可选）</b>
+                    <div className="ops-sub-remap">
+                      <small className="muted">Subsonic 内网 IP / 端口变化时可直接改写新地址（留空保持原地址）：</small>
+                      {subURLs.map((sv) => (
+                        <div key={sv.id} className="ops-sub-remap-row">
+                          <span>{sv.name}</span>
+                          <input
+                            type="text"
+                            placeholder={sv.url}
+                            value={subURLMap[sv.id] ?? ''}
+                            onChange={(e) => setSubURLMap((m) => ({ ...m, [sv.id]: e.target.value }))}
+                          />
+                        </div>
+                      ))}
                     </div>
-                    {restoreCreds && subURLs.length > 0 && (
-                      <div className="ops-sub-remap">
-                        <small className="muted">Subsonic 内网 IP / 端口变化时可直接改写新地址（留空保持原地址）：</small>
-                        {subURLs.map((sv) => (
-                          <div key={sv.id} className="ops-sub-remap-row">
-                            <span>{sv.name}</span>
-                            <input
-                              type="text"
-                              placeholder={sv.url}
-                              value={subURLMap[sv.id] ?? ''}
-                              onChange={(e) => setSubURLMap((m) => ({ ...m, [sv.id]: e.target.value }))}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                 )}
 
@@ -491,9 +470,14 @@ function BackupSheet({
                 {applied?.restored_creds && applied.restored_creds.length > 0 && (
                   <p className="ops-report-warn">已写入凭据：{applied.restored_creds.join('、')}。请重启 TrackFerry 服务使新凭据生效。</p>
                 )}
-                {applied?.rewritten_paths ? (
-                  <p className="ops-report-note">已按新路径前缀改写 {applied.rewritten_paths} 项路径配置。</p>
-                ) : null}
+                {report.skipped_settings && report.skipped_settings.length > 0 && (
+                  <p className="ops-report-note">
+                    跳过 {report.skipped_settings.length} 项设置：它们跟原来那台机器绑定（音箱、磁盘位置、播放进度等），或取值不对，不随备份迁移。
+                  </p>
+                )}
+                {report.skipped_alarms.length > 0 && (
+                  <p className="ops-report-note">跳过的闹钟：{report.skipped_alarms.join('、')}</p>
+                )}
                 {report.imported_alarms.length > 0 && (
                   <p className="ops-report-note">恢复的闹钟默认处于关闭状态，请在「音箱 → 音乐闹钟」核对后开启。</p>
                 )}

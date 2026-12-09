@@ -48,10 +48,26 @@ func (s *Server) alarmsList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
+	cal := s.Alarms.Calendar.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"alarms": out,
-		"years":  s.Alarms.Calendar.Years(),
+		"alarms":   out,
+		"years":    cal.Years,
+		"calendar": cal,
 	})
+}
+
+// alarmCalendarRefresh 立刻去拉一次法定放假安排，不等定时。
+func (s *Server) alarmCalendarRefresh(w http.ResponseWriter, r *http.Request) {
+	if s.Alarms == nil || s.Alarms.Calendar == nil {
+		writeError(w, http.StatusServiceUnavailable, "no_alarms", "闹钟服务没启动")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	if err := s.Alarms.Calendar.Refresh(ctx); err != nil {
+		s.Log.Warn("闹钟　手动更新法定日历失败", "错误", err)
+	}
+	writeJSON(w, http.StatusOK, s.Alarms.Calendar.Status())
 }
 
 func parseAlarmPayload(w http.ResponseWriter, r *http.Request) (store.Alarm, bool) {
@@ -59,37 +75,40 @@ func parseAlarmPayload(w http.ResponseWriter, r *http.Request) (store.Alarm, boo
 	if !readJSON(w, r, &in) {
 		return in, false
 	}
+	if code, msg := normalizeAlarm(&in); code != "" {
+		writeError(w, http.StatusBadRequest, code, msg)
+		return in, false
+	}
+	return in, true
+}
+
+// normalizeAlarm 校验并补齐一个闹钟；新建、修改与导入备份共用。不合法时返回错误码与说明。
+func normalizeAlarm(in *store.Alarm) (code, msg string) {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
 		in.Name = "音乐闹钟"
 	}
 	if len([]rune(in.Name)) > 32 {
-		writeError(w, http.StatusBadRequest, "bad_name", "闹钟名称不能超过 32 个字")
-		return in, false
+		return "bad_name", "闹钟名称不能超过 32 个字"
 	}
 	if in.DeviceID == "" {
-		writeError(w, http.StatusBadRequest, "bad_device", "请选择目标音箱")
-		return in, false
+		return "bad_device", "请选择目标音箱"
 	}
 	if in.Hour < 0 || in.Hour > 23 || in.Minute < 0 || in.Minute > 59 {
-		writeError(w, http.StatusBadRequest, "bad_time", "闹钟时间不合法")
-		return in, false
+		return "bad_time", "闹钟时间不合法"
 	}
 	switch in.RepeatKind {
 	case alarm.RepeatOnce, alarm.RepeatWeekdays, alarm.RepeatCNWorkday, alarm.RepeatCNRestday, alarm.RepeatCNHoliday:
 	default:
-		writeError(w, http.StatusBadRequest, "bad_repeat", "不支持的重复规则")
-		return in, false
+		return "bad_repeat", "不支持的重复规则"
 	}
 	if in.RepeatKind == alarm.RepeatWeekdays && (in.WeekdaysMask <= 0 || in.WeekdaysMask > 0b1111111) {
-		writeError(w, http.StatusBadRequest, "bad_weekdays", "请至少选择一天")
-		return in, false
+		return "bad_weekdays", "请至少选择一天"
 	}
 	switch in.SourceKind {
 	case "track", "online", "list", "favorites", "chart":
 	default:
-		writeError(w, http.StatusBadRequest, "bad_source", "不支持的闹钟音源类型")
-		return in, false
+		return "bad_source", "不支持的闹钟音源类型"
 	}
 	if strings.TrimSpace(in.SourceRef) == "" {
 		in.SourceRef = "{}"
@@ -98,23 +117,19 @@ func parseAlarmPayload(w http.ResponseWriter, r *http.Request) (store.Alarm, boo
 	switch in.SourceKind {
 	case "track":
 		if ref.TrackID <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_source_ref", "请先搜索并选择一首曲库单曲")
-			return in, false
+			return "bad_source_ref", "请先搜索并选择一首曲库单曲"
 		}
 	case "online":
 		if strings.TrimSpace(ref.Key) == "" && strings.TrimSpace(ref.Title) == "" {
-			writeError(w, http.StatusBadRequest, "bad_source_ref", "请先搜索并选择一首 Subsonic 或在线单曲")
-			return in, false
+			return "bad_source_ref", "请先搜索并选择一首 Subsonic 或在线单曲"
 		}
 	case "list":
 		if strings.TrimSpace(ref.ListID) == "" {
-			writeError(w, http.StatusBadRequest, "bad_source_ref", "请先选择一张歌单")
-			return in, false
+			return "bad_source_ref", "请先选择一张歌单"
 		}
 	case "chart":
 		if strings.TrimSpace(ref.Platform) == "" || strings.TrimSpace(ref.ChartKey) == "" {
-			writeError(w, http.StatusBadRequest, "bad_source_ref", "请先选择平台榜单")
-			return in, false
+			return "bad_source_ref", "请先选择平台榜单"
 		}
 	}
 	switch in.EndMode {
@@ -122,26 +137,23 @@ func parseAlarmPayload(w http.ResponseWriter, r *http.Request) (store.Alarm, boo
 		in.EndValue = 1
 	case "repeat_count":
 		if in.EndValue < 1 || in.EndValue > 20 {
-			writeError(w, http.StatusBadRequest, "bad_end", "循环次数需在 1 到 20 之间")
-			return in, false
+			return "bad_end", "循环次数需在 1 到 20 之间"
 		}
 	case "duration":
 		if in.EndValue < 1 || in.EndValue > 60 {
-			writeError(w, http.StatusBadRequest, "bad_end", "播放时长需在 1 到 60 分钟之间")
-			return in, false
+			return "bad_end", "播放时长需在 1 到 60 分钟之间"
 		}
 	default:
 		in.EndMode = "once"
 		in.EndValue = 1
 	}
 	if in.Volume < 0 || in.Volume > 100 {
-		writeError(w, http.StatusBadRequest, "bad_volume", "音量需在 0 到 100 之间")
-		return in, false
+		return "bad_volume", "音量需在 0 到 100 之间"
 	}
 	if in.ConflictMode != "skip" {
 		in.ConflictMode = "interrupt"
 	}
-	return in, true
+	return "", ""
 }
 
 func (s *Server) alarmCreate(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +190,10 @@ func (s *Server) alarmUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	in, ok := parseAlarmPayload(w, r)
 	if !ok {
+		return
+	}
+	if _, err := s.Store.Device(r.Context(), in.DeviceID); err != nil {
+		writeError(w, http.StatusNotFound, "no_device", "目标音箱不存在")
 		return
 	}
 	in.ID = id

@@ -779,7 +779,7 @@ func serve() error {
 		dispatcher.Drop(dev) // a song sent by hand ends a list
 		dispatcher.Remember(dev, title, artist, track, "")
 	}
-	alarmSvc := setupAlarms(ctx, cfg.DataDir, st, xm, engine, dispatcher, router, lib, shelf, streams, hub, log)
+	alarmSvc := setupAlarms(ctx, cfg.DataDir, cfg.HolidayURL, st, xm, engine, dispatcher, router, lib, shelf, streams, hub, log)
 	obs.Follows = dispatcher.Follows
 	obs.OnCommand(func(ctx context.Context, c store.Command, hardware, mode string) {
 		if in := intent.Parse(c.Query); in.Kind == intent.KindControl && in.Control == "stop" {

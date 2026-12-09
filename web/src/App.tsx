@@ -6,6 +6,7 @@ import { Login, Setup } from './pages/Auth';
 import { Home } from './pages/Home';
 import { Brand } from './components/Mark';
 import { DeskBar, Dock } from './components/Dock';
+import { ThemeButton } from './components/ThemeButton';
 import { FerryBar } from './components/FerryBar';
 import { Fish } from './components/Fish';
 import { HereSaid } from './components/HereSaid';
@@ -184,6 +185,7 @@ function Inner() {
                 {t.label}{t.page === 'account' && needsAttention && <span className="dot" aria-label="需要处理" />}
               </a>
             ))}
+            <ThemeButton variant="tab" />
           </nav>
           </>
         )}

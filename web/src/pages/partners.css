@@ -1,6 +1,5 @@
 /* 同路人：一页只给他们。 */
 .at-partners .content { padding: 84px 0 0; overflow-x: clip; }
-@media (max-width: 760px) { .at-partners .content { padding-top: calc(env(safe-area-inset-top) + 64px); } .pt-top { display: none; } } /* 手机：返回用顶上统一的玻璃按钮 */
 .pt { --gold: #f4c95d; --gold2: #ffe7a6; --sea: #8fd3d6; position: relative; isolation: isolate; padding: 0 var(--gut) 80px; overflow-x: clip; }
 .pt-sky { position: absolute; inset: -120px calc(var(--gut) * -1) auto; height: 900px; z-index: -1; pointer-events: none;
   background: radial-gradient(60% 50% at 78% 18%, rgb(244 201 93 / .16), transparent 70%), radial-gradient(50% 45% at 10% 30%, rgb(143 211 214 / .12), transparent 70%); }
@@ -10,9 +9,14 @@
 .pt-sky i:nth-child(3) { background-size: 410px 260px; background-position: 30px 130px; animation-delay: -4s; }
 @keyframes pt-twinkle { 50% { opacity: .2; } }
 
-.pt-top { display: flex; padding: 8px 0 0; }
+.pt-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0 0; }
+@media (max-width: 760px) { .at-partners .content { padding-top: calc(env(safe-area-inset-top) + 64px); } .pt .pt-top { display: none; } } /* 手机：返回用顶上统一的玻璃按钮 */
 .pt-back { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 16px 0 10px; border: 0; border-radius: 20px; color: var(--ink); font: 520 14px var(--sans); cursor: pointer; transition: transform .2s; } /* 和其他页顶上的返回按钮同一块玻璃 */
 .pt-back:active { transform: scale(.96); }
+.pt-claim { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 16px; border-radius: 20px; color: var(--gold2); text-decoration: none; font: 540 13.5px var(--sans); transition: transform .2s, color .2s; }
+.pt-claim:hover { color: #fff; }
+.pt-claim:active { transform: scale(.96); }
+.pt-claim-link { color: var(--gold2); text-decoration: underline; text-underline-offset: 3px; }
 
 /* 首屏 */
 .pt-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: center; gap: 32px; min-height: min(640px, 78vh); }
@@ -214,6 +218,15 @@ i[data-top] { background: rgb(159 224 180 / .16); color: var(--ok); }
 .pt-steps b { font-size: 16px; } .pt-steps small { color: var(--ink2); font-size: 13.5px; line-height: 1.6; }
 .pt-steps small a { color: #8fd3d6; font-weight: 600; text-decoration: underline; text-decoration-color: rgb(143 211 214 / .4); text-underline-offset: 3px; }
 .pt-steps small a:hover { text-decoration-color: currentColor; }
+.pt-qq-badge { justify-self: start; display: inline-flex; align-items: stretch; margin-top: 8px; border-radius: 8px; overflow: hidden; text-decoration: none; font-size: 12px; line-height: 1; white-space: nowrap;
+  box-shadow: 0 6px 18px rgb(3 9 14 / .4), inset 0 0 0 1px rgb(143 211 214 / .36); transition: transform .22s var(--out), box-shadow .22s var(--out), filter .22s; }
+.pt-qq-ico { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; background: #142c38; color: #8fd3d6; font-weight: 600; letter-spacing: .02em; }
+.pt-qq-ico svg { width: 13px; height: 13px; fill: currentColor; flex: none; }
+.pt-qq-go { display: inline-flex; align-items: center; gap: 3px; padding: 6px 9px 6px 10px; background: linear-gradient(135deg, #98dcdf, #70c4c9); color: #0a1b23; font-weight: 700; letter-spacing: .02em; }
+.pt-qq-arr { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s var(--out); }
+.pt-qq-badge:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgb(143 211 214 / .28), inset 0 0 0 1px rgb(143 211 214 / .65); filter: brightness(1.04); }
+.pt-qq-badge:hover .pt-qq-arr { transform: translateX(2px); }
+.pt-qq-badge:focus-visible { outline: 2px solid #8fd3d6; outline-offset: 2px; }
 @media (max-width: 620px) {
   .pt-ticket { grid-template-columns: 1fr; justify-items: center; gap: 24px; padding: 24px 20px; }
   .pt-steps { width: 100%; }

@@ -6,6 +6,7 @@ import { Login, Setup } from './pages/Auth';
 import { Home } from './pages/Home';
 import { Brand } from './components/Mark';
 import { DeskBar, Dock } from './components/Dock';
+import { FerryBar } from './components/FerryBar';
 import { Fish } from './components/Fish';
 import { HereSaid } from './components/HereSaid';
 import { Signature } from './components/Signature';
@@ -209,6 +210,7 @@ function Inner() {
         )}
       </main>
       <HereSaid />
+      <FerryBar />
       {place.page !== 'welcome' && <Dock page={place.page} devices={data.devices} navigate={navigate} dot={needsAttention} />}
       <DeskBar page={place.page} devices={data.devices} navigate={navigate} />
       {place.page !== 'account' && place.page !== 'search' && place.page !== 'more' && <footer className="colophon"><Signature /></footer>}

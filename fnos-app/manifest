@@ -1,5 +1,5 @@
 appname=trackferry
-version=1.20.0
+version=1.21.0
 display_name=TrackFerry
 desc=掌管音响的神。说一句歌名，它先翻 NAS 上的曲库；曲库没有就去酷我、酷狗、咪咕、网易云找；都没有，把话还给小爱。找得到的歌可以放进小爱音箱、电视、Chromecast、DLNA 音响，也能在电脑和手机上直接听。
 source=thirdparty
@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.20.0：新增音乐闹钟，可用收藏、歌单、榜单或单曲叫醒，按法定工作日或休息日（含调休）响，放假安排自动更新；新增浅色外观，晨雾青、暖宣纸两套日间主题；设置页可实时看日志、下载诊断包；支持配置备份与恢复；带屏音箱可设默认封面。推歌与等待取流时加入水波动效。修复手机上设置页开关换行、同路人页两个返回按钮。
+changelog=1.21.0：Beta 版，可能不稳定，升级前请先备份数据目录。新增安卓与 Windows 原生客户端，锁屏和通知栏可控制、后台不掉线，可在应用内更新；新增家庭成员，每人一个账号，歌单可指定专人管理。同路人目标调整为 3000 元并说明原因。

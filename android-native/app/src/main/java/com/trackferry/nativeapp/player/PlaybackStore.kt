@@ -1,0 +1,448 @@
+package com.trackferry.nativeapp.player
+
+import androidx.compose.runtime.Immutable
+import com.trackferry.nativeapp.model.PlayMode
+import com.trackferry.nativeapp.model.PlaybackSnapshot
+import com.trackferry.nativeapp.model.QualityTier
+import com.trackferry.nativeapp.model.Track
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlin.math.abs
+
+/**
+ * 低频播放时钟锚点（performance-plan 第 2 步）：
+ * 只在播放、暂停、切歌、拖动、或偏差超过阈值校准时变化；
+ * UI 进度条与歌词按屏幕刷新率自行插值，播放中静置时 MainApp 零重组。
+ */
+@Immutable
+data class PlaybackClock(
+    val anchorPosMs: Long = 0L,
+    val anchorWallMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val durationMs: Long = 0L,
+) {
+    fun positionAt(nowWallMs: Long): Long {
+        val raw = if (isPlaying && anchorWallMs > 0L) {
+            anchorPosMs + (nowWallMs - anchorWallMs).coerceAtLeast(0L)
+        } else {
+            anchorPosMs
+        }
+        return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
+    }
+}
+
+/**
+ * §4 单一播放状态源：
+ * - 界面只订阅 `state` 与 `spectrum`，不自持副本；
+ * - 点击播控后立即乐观更新，底层确认后平滑校正；
+ * - 拖动进度条时只改预览点，松手后进入 `pendingSeekTargetMs` 锁定态，
+ *   底层确认落点（误差 ≤ 600ms）或超过 300ms 未确认则按底层真实位置回退，杜绝"弹回再跳走"。
+ */
+class PlaybackStore(
+    initialQueue: List<Track> = emptyList(),
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    val seekConfirmationTimeoutMs: Long = 300L,
+    initialLyricOffsetMs: Long = 0L,
+    initialShowTranslation: Boolean = true,
+) {
+    private val _state = MutableStateFlow(
+        PlaybackSnapshot(
+            queue = initialQueue,
+            currentIndex = 0,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = initialQueue.firstOrNull()?.durationMs ?: 0L,
+            lyricOffsetMs = initialLyricOffsetMs,
+            showTranslation = initialShowTranslation,
+        )
+    )
+    val state: StateFlow<PlaybackSnapshot> = _state.asStateFlow()
+
+    private val _spectrum = MutableStateFlow(FloatArray(32) { 0.08f })
+    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
+
+    private val _clock = MutableStateFlow(
+        PlaybackClock(
+            anchorPosMs = 0L,
+            anchorWallMs = clockMs(),
+            isPlaying = false,
+            durationMs = initialQueue.firstOrNull()?.durationMs ?: 0L,
+        )
+    )
+    val clock: StateFlow<PlaybackClock> = _clock.asStateFlow()
+
+    fun currentPositionMs(): Long {
+        val s = _state.value
+        if (s.isScrubbing) return s.scrubPreviewMs
+        s.pendingSeekTargetMs?.let { return it }
+        return _clock.value.positionAt(clockMs())
+    }
+
+    private fun syncClockAnchor(posMs: Long, durMs: Long, playing: Boolean) {
+        val safeDur = durMs.coerceAtLeast(1L)
+        _clock.value = PlaybackClock(
+            anchorPosMs = posMs.coerceIn(0L, safeDur),
+            anchorWallMs = clockMs(),
+            isPlaying = playing,
+            durationMs = safeDur,
+        )
+    }
+
+    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true) {
+        if (tracks.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        _state.update { s ->
+            s.copy(
+                queue = tracks,
+                currentIndex = safeIdx,
+                isPlaying = autoPlay,
+                positionMs = 0L,
+                durationMs = tracks[safeIdx].durationMs,
+                pendingSeekTargetMs = null,
+                isScrubbing = false,
+                errorMessage = null,
+            )
+        }
+        syncClockAnchor(0L, tracks[safeIdx].durationMs, autoPlay)
+    }
+
+    /** 换服务端或退出登录：队列里的歌已经不属于当前曲库，连同进度一起清空。 */
+    fun clearQueue() {
+        _state.update { s ->
+            s.copy(
+                queue = emptyList(),
+                currentIndex = 0,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                outputTargetId = "local",
+                pendingSeekTargetMs = null,
+                isScrubbing = false,
+                errorMessage = null,
+            )
+        }
+        syncClockAnchor(0L, 0L, false)
+    }
+
+    fun selectTrackAt(index: Int, autoPlay: Boolean = true) {
+        _state.update { s ->
+            if (index !in s.queue.indices) return@update s
+            s.copy(
+                currentIndex = index,
+                isPlaying = autoPlay,
+                positionMs = 0L,
+                durationMs = s.queue[index].durationMs,
+                pendingSeekTargetMs = null,
+                isScrubbing = false,
+                errorMessage = null,
+            )
+        }
+        _state.value.currentTrack?.let { syncClockAnchor(0L, it.durationMs, autoPlay) }
+    }
+
+    /** 1:1 对齐 here.ts:385-391：把服务端下发的续接歌曲追加到当前队列后面，不动当前播放曲目。 */
+    fun appendDriftTracks(more: List<Track>, listName: String) {
+        if (more.isEmpty()) return
+        _state.update { s ->
+            val cur = s.currentTrack ?: return@update s
+            val seen = s.queue.map { it.id }.toHashSet()
+            val fresh = more.filter { seen.add(it.id) }
+            if (fresh.isEmpty()) return@update s
+            s.copy(
+                queue = s.queue + fresh,
+                remoteQueueListName = listName.ifBlank { s.remoteQueueListName },
+            )
+        }
+    }
+
+    fun playOrAddTrack(track: Track) {
+        _state.update { s ->
+            val existingIdx = s.queue.indexOfFirst { it.id == track.id }
+            if (existingIdx >= 0) {
+                val updatedQueue = s.queue.toMutableList().apply { set(existingIdx, track) }
+                s.copy(
+                    queue = updatedQueue,
+                    currentIndex = existingIdx,
+                    isPlaying = true,
+                    positionMs = 0L,
+                    durationMs = track.durationMs,
+                    pendingSeekTargetMs = null,
+                    errorMessage = null,
+                )
+            } else {
+                val nextQueue = s.queue + track
+                s.copy(
+                    queue = nextQueue,
+                    currentIndex = nextQueue.lastIndex,
+                    isPlaying = true,
+                    positionMs = 0L,
+                    durationMs = track.durationMs,
+                    pendingSeekTargetMs = null,
+                    errorMessage = null,
+                )
+            }
+        }
+        _state.value.currentTrack?.let { syncClockAnchor(0L, it.durationMs, true) }
+    }
+
+    fun enqueueNext(track: Track) {
+        _state.update { s ->
+            if (s.queue.any { it.id == track.id }) return@update s
+            val insertAt = (s.currentIndex + 1).coerceIn(0, s.queue.size)
+            val mutable = s.queue.toMutableList().apply { add(insertAt, track) }
+            s.copy(queue = mutable)
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _state.update { s ->
+            if (index !in s.queue.indices || s.queue.size <= 1) return@update s
+            val mutable = s.queue.toMutableList().apply { removeAt(index) }
+            val nextIdx = when {
+                index < s.currentIndex -> s.currentIndex - 1
+                index == s.currentIndex -> s.currentIndex.coerceAtMost(mutable.lastIndex)
+                else -> s.currentIndex
+            }
+            s.copy(
+                queue = mutable,
+                currentIndex = nextIdx,
+                durationMs = mutable[nextIdx].durationMs,
+            )
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        _state.update { s ->
+            if (fromIndex !in s.queue.indices || toIndex !in s.queue.indices || fromIndex == toIndex) return@update s
+            val mutable = s.queue.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            val nextCurrent = when {
+                s.currentIndex == fromIndex -> toIndex
+                fromIndex < s.currentIndex && toIndex >= s.currentIndex -> s.currentIndex - 1
+                fromIndex > s.currentIndex && toIndex <= s.currentIndex -> s.currentIndex + 1
+                else -> s.currentIndex
+            }
+            s.copy(queue = mutable, currentIndex = nextCurrent)
+        }
+    }
+
+    fun setOptimisticPlaying(playing: Boolean) {
+        val curPos = currentPositionMs()
+        _state.update { it.copy(isPlaying = playing, positionMs = curPos) }
+        syncClockAnchor(curPos, _state.value.durationMs, playing)
+    }
+
+    fun setBuffering(buffering: Boolean) {
+        _state.update { it.copy(isBuffering = buffering) }
+    }
+
+    fun beginScrub(previewMs: Long) {
+        _state.update { s ->
+            s.copy(
+                isScrubbing = true,
+                scrubPreviewMs = previewMs.coerceIn(0L, s.durationMs.coerceAtLeast(1L)),
+            )
+        }
+    }
+
+    fun updateScrub(previewMs: Long) {
+        _state.update { s ->
+            s.copy(
+                isScrubbing = true,
+                scrubPreviewMs = previewMs.coerceIn(0L, s.durationMs.coerceAtLeast(1L)),
+            )
+        }
+    }
+
+    /**
+     * 松手提交 Seek：记录目标点与时间戳，300ms 内锁定界面不弹回。
+     */
+    fun commitScrub(targetMs: Long) {
+        val now = clockMs()
+        var clamped = targetMs
+        _state.update { s ->
+            clamped = targetMs.coerceIn(0L, s.durationMs.coerceAtLeast(1L))
+            s.copy(
+                isScrubbing = false,
+                scrubPreviewMs = clamped,
+                pendingSeekTargetMs = clamped,
+                pendingSeekStartedAtMs = now,
+            )
+        }
+        syncClockAnchor(clamped, _state.value.durationMs, _state.value.isPlaying)
+    }
+
+    /**
+     * 播放中低频时钟校准：绝不重写 `_state` 触发 MainApp 全树重组，
+     * 仅在 pendingSeek 待解锁或与锚点插值偏差超过 180ms 时校准锚点。
+     */
+    fun advanceClock(actualPositionMs: Long, actualDurationMs: Long? = null) {
+        val s = _state.value
+        if (s.pendingSeekTargetMs != null) {
+            reconcileClock(actualPositionMs = actualPositionMs, actualDurationMs = actualDurationMs)
+            return
+        }
+        val dur = (actualDurationMs?.takeIf { it > 0L } ?: s.durationMs).coerceAtLeast(1L)
+        val clampedPos = actualPositionMs.coerceIn(0L, dur)
+        val now = clockMs()
+        val predicted = _clock.value.positionAt(now)
+        if (abs(clampedPos - predicted) > 180L || _clock.value.durationMs != dur || _clock.value.isPlaying != s.isPlaying) {
+            syncClockAnchor(clampedPos, dur, s.isPlaying)
+        }
+    }
+
+    /**
+     * 底层时钟上报真实进度：若处于 Seek 待确认期，在 300ms 内忽略旧位置，
+     * 确认接近目标点或超 300ms 后解锁并校正为底层真实位置。
+     */
+    fun reconcileClock(actualPositionMs: Long, actualDurationMs: Long? = null, isPlaying: Boolean? = null) {
+        val now = clockMs()
+        _state.update { s ->
+            val dur = (actualDurationMs?.takeIf { it > 0L } ?: s.durationMs).coerceAtLeast(1L)
+            val clampedPos = actualPositionMs.coerceIn(0L, dur)
+            val pending = s.pendingSeekTargetMs
+            val resolvedPending: Long? = if (pending != null) {
+                val matched = abs(clampedPos - pending) <= 600L
+                val timedOut = (now - s.pendingSeekStartedAtMs) >= seekConfirmationTimeoutMs
+                if (matched || timedOut) null else pending
+            } else null
+
+            s.copy(
+                positionMs = clampedPos,
+                durationMs = dur,
+                isPlaying = isPlaying ?: s.isPlaying,
+                pendingSeekTargetMs = resolvedPending,
+            )
+        }
+        val cur = _state.value
+        syncClockAnchor(cur.positionMs, cur.durationMs, cur.isPlaying)
+    }
+
+    fun setPlayMode(mode: PlayMode) {
+        _state.update { it.copy(playMode = mode) }
+    }
+
+    fun updateRemotePlaybackMeta(
+        queueCount: Int? = null,
+        listName: String? = null,
+        phase: String? = null,
+    ) {
+        _state.update { s ->
+            s.copy(
+                remoteQueueCount = queueCount ?: s.remoteQueueCount,
+                remoteQueueListName = listName ?: s.remoteQueueListName,
+                remotePhase = phase ?: s.remotePhase,
+            )
+        }
+    }
+
+    fun clearRemotePlaybackMeta() {
+        _state.update { s ->
+            s.copy(remoteQueueCount = 0, remoteQueueListName = "", remotePhase = "")
+        }
+    }
+
+    fun cyclePlayMode(): PlayMode {
+        var next = PlayMode.Sequential
+        _state.update { s ->
+            next = when (s.playMode) {
+                PlayMode.Sequential -> PlayMode.Loop
+                PlayMode.Loop -> PlayMode.RepeatOne
+                PlayMode.RepeatOne -> PlayMode.Shuffle
+                PlayMode.Shuffle -> PlayMode.Sequential
+            }
+            s.copy(playMode = next)
+        }
+        return next
+    }
+
+    /**
+     * 计算下一曲索引。
+     * - `autoAdvance = true`（自然播完）时，`Sequential` 播到队尾返回 -1 表示停止；
+     * - `autoAdvance = false`（用户主动点下一首）时，`Sequential` 循环回队首。
+     */
+    fun computeNextIndex(autoAdvance: Boolean = false): Int {
+        val s = _state.value
+        if (s.queue.isEmpty()) return 0
+        return when (s.playMode) {
+            PlayMode.RepeatOne -> s.currentIndex
+            PlayMode.Shuffle -> {
+                if (s.queue.size == 1) 0
+                else {
+                    val candidates = s.queue.indices.filter { it != s.currentIndex }
+                    candidates.random()
+                }
+            }
+            PlayMode.Loop -> (s.currentIndex + 1) % s.queue.size
+            PlayMode.Sequential -> {
+                if (s.currentIndex + 1 < s.queue.size) s.currentIndex + 1
+                else if (autoAdvance) -1 else 0
+            }
+        }
+    }
+
+    fun computePrevIndex(): Int {
+        val s = _state.value
+        if (s.queue.isEmpty()) return 0
+        return if (s.currentIndex > 0) s.currentIndex - 1 else s.queue.lastIndex
+    }
+
+    fun setQualityTier(tier: QualityTier) {
+        _state.update { it.copy(qualityTier = tier) }
+    }
+
+    fun setOutputTarget(targetId: String) {
+        _state.update { it.copy(outputTargetId = targetId) }
+    }
+
+    fun setVolume(volume: Float) {
+        _state.update { it.copy(volume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun adjustLyricOffset(deltaMs: Long) {
+        _state.update { it.copy(lyricOffsetMs = (it.lyricOffsetMs + deltaMs).coerceIn(-60_000L, 60_000L)) }
+    }
+
+    fun setLyricOffset(offsetMs: Long) {
+        _state.update { it.copy(lyricOffsetMs = offsetMs.coerceIn(-60_000L, 60_000L)) }
+    }
+
+    fun resetLyricOffset() {
+        _state.update { it.copy(lyricOffsetMs = 0L) }
+    }
+
+    fun setErrorMessage(message: String?) {
+        _state.update { it.copy(errorMessage = message) }
+    }
+
+    fun replaceCurrentTrack(track: Track) {
+        _state.update { s ->
+            if (s.currentIndex !in s.queue.indices) return@update s
+            val updated = s.queue.toMutableList().apply { set(s.currentIndex, track) }
+            s.copy(queue = updated, durationMs = track.durationMs)
+        }
+    }
+
+    fun toggleTranslation() {
+        _state.update { it.copy(showTranslation = !it.showTranslation) }
+    }
+
+    fun toggleCommentBubbles() {
+        _state.update { it.copy(showCommentBubbles = !it.showCommentBubbles) }
+    }
+
+    fun syncTrackMetadata(updatedTracks: List<Track>) {
+        val byId = updatedTracks.associateBy { it.id }
+        _state.update { s ->
+            s.copy(queue = s.queue.map { q -> byId[q.id] ?: q })
+        }
+    }
+
+    fun updateSpectrum(frame: FloatArray) {
+        _spectrum.value = frame
+    }
+}

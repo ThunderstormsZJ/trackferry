@@ -16,4 +16,4 @@ service_port=18561
 checkport=false
 disable_authorization_path=false
 install_type=
-changelog=1.21.0：Beta 版，可能不稳定，升级前请先备份数据目录。新增安卓与 Windows 原生客户端，锁屏和通知栏可控制、后台不掉线，可在应用内更新；新增家庭成员，每人一个账号，歌单可指定专人管理。同路人目标调整为 3000 元并说明原因。
+changelog=1.21.0：Beta 版，可能不稳定，升级前请先备份数据目录。新增安卓与 Windows 原生客户端，锁屏和通知栏可控制、后台不掉线，可在应用内更新；新增家庭成员，每人一个账号，歌单可指定专人管理。

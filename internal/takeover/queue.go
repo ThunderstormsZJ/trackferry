@@ -1043,7 +1043,7 @@ func (d *Dispatcher) put(ctx context.Context, dev, name string, on bool) (string
 		if !on {
 			said = l.Title + "没能移出歌单"
 		}
-		if list == "" || errors.Is(err, lists.ErrOnline) || errors.Is(err, lists.ErrNotLinked) {
+		if list == "" || errors.Is(err, lists.ErrOnline) || errors.Is(err, lists.ErrNotLinked) || errors.Is(err, lists.ErrListLocked) {
 			said = strings.TrimSpace(sayable(err)) // which playlist, or why: worth hearing
 		}
 		return song + "：" + err.Error(), said

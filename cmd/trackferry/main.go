@@ -967,7 +967,12 @@ func serve() error {
 	}
 	srv.MarkReady()
 	if tvEndpoint != nil {
-		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), log)
+		serverID, _ := st.ServerID(ctx)
+		mainPort := 18561
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			mainPort = tcpAddr.Port
+		}
+		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), serverID, mainPort, log)
 		defer stopTV()
 	}
 	time.AfterFunc(update.Settle, func() {

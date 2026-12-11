@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,8 +24,10 @@ import (
 
 type tvListener struct {
 	net.Listener
-	key    tls.Certificate
-	pairer *tv.Pairer
+	key      tls.Certificate
+	pairer   *tv.Pairer
+	serverID string
+	mainPort int
 }
 
 func listenTV(address, private string, st *store.Store, log *slog.Logger) *tvListener {
@@ -42,7 +45,7 @@ func listenTV(address, private string, st *store.Store, log *slog.Logger) *tvLis
 		log.Warn("电视　无法加载服务身份", "原因", err)
 		return nil
 	}
-	return &tvListener{ln, cert, tv.NewPairer(pin, serverName(os.Hostname), st)}
+	return &tvListener{Listener: ln, key: cert, pairer: tv.NewPairer(pin, serverName(os.Hostname), st)}
 }
 
 // serverName is what a television shows for this server: the machine's own name, as the owner
@@ -59,7 +62,9 @@ func serverName(hostname func() (string, error)) string {
 
 var containerID = regexp.MustCompile(`^[0-9a-f]{12}([0-9a-f]{52})?$`)
 
-func (t *tvListener) serve(ctx context.Context, handler http.Handler, log *slog.Logger) func() {
+func (t *tvListener) serve(ctx context.Context, handler http.Handler, serverID string, mainPort int, log *slog.Logger) func() {
+	t.serverID = serverID
+	t.mainPort = mainPort
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 		TLSConfig:   &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{t.key}},
@@ -116,11 +121,11 @@ func (t *tvListener) announce(ctx context.Context, log *slog.Logger) {
 		if len(ips) == 0 {
 			return
 		}
-		// The instance name stays unique per server; the name to show and the version travel
-		// in the record, so the television can list servers before it connects to any.
+		// 实例名保持每台服务器唯一；TXT 记录保留原有电视端字段，并补齐通用原生客户端所需的
+		// server_id、主端口 port 与 client_proto=1。
 		current, err = zeroconf.RegisterProxy("TrackFerry "+t.pairer.Pin[:6], "_trackferry._tcp", "local.", addr.Port,
 			"trackferry-"+t.pairer.Pin[:12]+".local.", ips,
-			[]string{"protocol=1", "id=" + t.pairer.Pin, "name=" + t.pairer.Name, "version=" + version}, nil)
+			mdnsTXTRecords(t.pairer.Pin, t.pairer.Name, version, t.serverID, t.mainPort), nil)
 		if err != nil {
 			log.Debug("电视　局域网广播暂不可用", "原因", err)
 			return
@@ -138,4 +143,23 @@ func (t *tvListener) announce(ctx context.Context, log *slog.Logger) {
 			refresh()
 		}
 	}
+}
+
+// mdnsTXTRecords 生成 _trackferry._tcp 的 TXT 记录，兼容原有电视端字段并补齐通用客户端通道字段。
+func mdnsTXTRecords(pin, name, ver, serverID string, mainPort int) []string {
+	if mainPort <= 0 {
+		mainPort = 18561
+	}
+	txt := []string{
+		"protocol=1",
+		"id=" + pin,
+		"name=" + name,
+		"version=" + ver,
+		"port=" + strconv.Itoa(mainPort),
+		"client_proto=1",
+	}
+	if serverID != "" {
+		txt = append(txt, "server_id="+serverID)
+	}
+	return txt
 }

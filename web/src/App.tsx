@@ -12,6 +12,7 @@ import { FerryBar } from './components/FerryBar';
 import { Fish } from './components/Fish';
 import { HereSaid } from './components/HereSaid';
 import { Signature } from './components/Signature';
+import { LegacyNativeAppNotice } from './components/AppsDownload';
 import { lookAt } from './ear';
 import { TVPresence } from './components/TVPresence';
 import { monitorTV, tvTarget } from './tv';
@@ -210,6 +211,7 @@ function Inner() {
         )}
       </header>
       <main className="content">
+        <LegacyNativeAppNotice onOpenProxy={() => navigate({ page: 'account' })} />
         {place.page === 'welcome' && got.welcome && (
           <got.welcome.Onboarding
             initialStep={data.account.linked && !data.account.relink_required ? 1 : 0}

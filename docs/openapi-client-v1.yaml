@@ -26,8 +26,67 @@ components:
       type: http
       scheme: bearer
       description: 管理员会话（网页端 Cookie + X-Requested-With: trackferry 或管理脚本 Bearer Token）。
+    WebSession:
+      type: apiKey
+      in: cookie
+      name: tf_session
+      description: 已登录的网页用户会话。
 
+  parameters:
+    UpdatePlatform:
+      name: platform
+      in: query
+      required: true
+      schema: { type: string, enum: [android, windows] }
+    UpdateArch:
+      name: arch
+      in: query
+      required: true
+      description: 安卓用 universal，Windows 用 x64。
+      schema: { type: string, enum: [universal, x64] }
   schemas:
+    ClientUpdateAsset:
+      type: object
+      required: [version, phase]
+      properties:
+        version: { type: string }
+        phase: { type: string, enum: ['', download, ready, failed] }
+        done: { type: integer, format: int64 }
+        total: { type: integer, format: int64 }
+        size: { type: integer, format: int64 }
+        sha256: { type: string }
+        signature: { type: string, description: 标准 Base64 编码的发布签名。 }
+        error: { type: string }
+        error_code: { type: string, enum: [asset_missing, signature_invalid, release_unreachable, app_storage] }
+    ClientUpdateStatus:
+      type: object
+      required: [server, app]
+      properties:
+        server:
+          type: object
+          required: [current, newer]
+          description: 成员只看到 current、latest、newer，管理员还可查看发布说明和更新进度。
+          properties:
+            current: { type: string }
+            latest: { type: string }
+            newer: { type: boolean }
+            notes: { type: string }
+            published: { type: string }
+            installable: { type: boolean }
+            packaged: { type: boolean }
+            image: { type: string }
+            install:
+              type: object
+              properties:
+                phase: { type: string }
+                done: { type: integer, format: int64 }
+                total: { type: integer, format: int64 }
+                error: { type: string }
+            failed: { type: string }
+            checked_ms: { type: integer, format: int64 }
+        app:
+          $ref: '#/components/schemas/ClientUpdateAsset'
+
     ErrorResponse:
       type: object
       required: [error, message]
@@ -54,6 +113,10 @@ components:
           description: TrackFerry 服务端版本号
         protocol_version:
           type: integer
+          example: 1
+        min_client_protocol:
+          type: integer
+          description: 客户端低于此协议时进入更新页。
           example: 1
         time:
           type: string
@@ -224,6 +287,9 @@ components:
         size:
           type: integer
           format: int64
+        media_version:
+          type: string
+          description: 音频内容版本，用于区分同一曲目替换前后的缓存。
         cover:
           type: string
         favorite:
@@ -437,6 +503,74 @@ components:
           format: int64
 
 paths:
+  /api/client/v1/update:
+    get:
+      summary: 查看服务端版本和对应平台的安装包状态
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - $ref: '#/components/parameters/UpdatePlatform'
+        - $ref: '#/components/parameters/UpdateArch'
+      responses:
+        '200':
+          description: 当前更新状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientUpdateStatus'
+  /api/client/v1/update/app:
+    post:
+      summary: 为当前服务端版本准备已签名的客户端安装包
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      description: 平台可通过查询参数传入，或放在 JSON 请求体的 platform 和 arch 字段。网页会话写操作带 X-Requested-With。
+      responses:
+        '202':
+          description: 正在准备或已有可用安装包
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientUpdateAsset'
+  /api/client/v1/update/app/file:
+    get:
+      summary: 下载已校验的安装包，可从断点续传
+      security:
+        - DeviceBearer: []
+        - WebSession: []
+      parameters:
+        - $ref: '#/components/parameters/UpdatePlatform'
+        - $ref: '#/components/parameters/UpdateArch'
+        - { name: Range, in: header, schema: { type: string } }
+        - { name: If-Range, in: header, schema: { type: string } }
+      responses:
+        '200':
+          description: 完整安装包（ETag 为带引号的 SHA-256）
+        '206':
+          description: 部分安装包（带 Content-Range）
+        '409':
+          description: 安装包未准备好
+        '416':
+          description: 续传范围超出文件大小
+  /api/client/v1/update/server/check:
+    post:
+      summary: 管理员检查服务端是否有更新
+      security:
+        - DeviceBearer: []
+      responses:
+        '200': { description: 服务端版本状态 }
+        '403': { description: 仅管理员可检查服务端更新 }
+  /api/client/v1/update/server/install:
+    post:
+      summary: 管理员安装服务端新版并重启
+      security:
+        - DeviceBearer: []
+      responses:
+        '202': { description: 服务端已开始准备更新 }
+        '403': { description: 仅管理员可更新服务端 }
+        '409': { description: 当前不可安装 }
+
   /api/client/v1/ping:
     get:
       summary: 免登录极简探活与防串服校验
@@ -1031,6 +1165,10 @@ paths:
     get:
       summary: 订阅实时事件流（SSE）
       tags: [Live]
+      description: 带平台和架构参数时还会推送 update 事件，数据结构与 GET /api/client/v1/update 一致。
+      parameters:
+        - { name: platform, in: query, schema: { type: string, enum: [android, windows] } }
+        - { name: arch, in: query, schema: { type: string, enum: [universal, x64] } }
       security:
         - DeviceBearer: []
         - DeviceQueryToken: []

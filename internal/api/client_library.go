@@ -30,21 +30,22 @@ const (
 
 // clientTrack 是面向客户端脱敏后的曲目结构（不包含服务端本地文件路径）。
 type clientTrack struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	Artist     string `json:"artist"`
-	Album      string `json:"album,omitempty"`
-	AlbumID    string `json:"album_id,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
-	Format     string `json:"format,omitempty"`
-	SampleRate int    `json:"sample_rate,omitempty"`
-	Bits       int    `json:"bits,omitempty"`
-	Size       int64  `json:"size,omitempty"`
-	Cover      string `json:"cover,omitempty"`
-	Favorite   bool   `json:"favorite,omitempty"`
-	AddedMS    int64  `json:"added_ms,omitempty"`
-	TrackNo    int    `json:"track_no,omitempty"`
-	DiscNo     int    `json:"disc_no,omitempty"`
+	ID           int64  `json:"id"`
+	Title        string `json:"title"`
+	Artist       string `json:"artist"`
+	Album        string `json:"album,omitempty"`
+	AlbumID      string `json:"album_id,omitempty"`
+	DurationMS   int64  `json:"duration_ms"`
+	Format       string `json:"format,omitempty"`
+	SampleRate   int    `json:"sample_rate,omitempty"`
+	Bits         int    `json:"bits,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	Cover        string `json:"cover,omitempty"`
+	Favorite     bool   `json:"favorite,omitempty"`
+	AddedMS      int64  `json:"added_ms,omitempty"`
+	TrackNo      int    `json:"track_no,omitempty"`
+	DiscNo       int    `json:"disc_no,omitempty"`
+	MediaVersion string `json:"media_version,omitempty"`
 }
 
 // clientAlbumSummary 是同步返回的专辑摘要。
@@ -89,22 +90,27 @@ func clientAlbumID(t store.TrackRow) string {
 }
 
 func clientTrackFrom(t store.TrackRow) clientTrack {
+	version := ""
+	if t.MTimeMS > 0 {
+		version = fmt.Sprintf("%d:%d", t.Size, t.MTimeMS)
+	}
 	return clientTrack{
-		ID:         t.ID,
-		Title:      t.Title,
-		Artist:     t.Artist,
-		Album:      t.Album,
-		AlbumID:    clientAlbumID(t),
-		DurationMS: t.DurationMS,
-		Format:     t.Format,
-		SampleRate: t.SampleRate,
-		Bits:       t.Bits,
-		Size:       t.Size,
-		Cover:      t.Cover,
-		Favorite:   t.Favorite,
-		AddedMS:    t.AddedMS,
-		TrackNo:    t.TrackNo,
-		DiscNo:     t.DiscNo,
+		ID:           t.ID,
+		Title:        t.Title,
+		Artist:       t.Artist,
+		Album:        t.Album,
+		AlbumID:      clientAlbumID(t),
+		DurationMS:   t.DurationMS,
+		Format:       t.Format,
+		SampleRate:   t.SampleRate,
+		Bits:         t.Bits,
+		Size:         t.Size,
+		Cover:        t.Cover,
+		Favorite:     t.Favorite,
+		AddedMS:      t.AddedMS,
+		TrackNo:      t.TrackNo,
+		DiscNo:       t.DiscNo,
+		MediaVersion: version,
 	}
 }
 

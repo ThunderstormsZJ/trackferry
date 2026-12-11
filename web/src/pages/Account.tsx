@@ -281,7 +281,7 @@ function About({ build, onLight }: { build: { version: string; commit: string };
         {canSettings && <button className="btn" onClick={check} disabled={busy}>{busy ? <><span className="spinner spinner-tiny" />正在检查</> : '检查更新'}</button>}
       </div>
       {error && <p className="field-error st-body">{error}</p>}
-      {up && <UpdateProxy saved={up.proxy ?? ''} onStatus={setUp} />}
+      {up && <div id="update-proxy"><UpdateProxy saved={up.proxy ?? ''} onStatus={setUp} /></div>}
       {up?.newer && (
         <div className="st-body st-update">
           <h3><b className="num">{up.latest}</b>{up.published && <small>{new Date(up.published).toLocaleDateString('zh-CN')}发布</small>}{up.url && <a href={up.url} target="_blank" rel="noreferrer">更新说明</a>}</h3>

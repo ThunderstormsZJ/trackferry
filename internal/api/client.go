@@ -67,6 +67,22 @@ func (s *Server) mountClientV1(mux *http.ServeMux) {
 	}
 	dev("GET "+clientAPI+"/me", s.clientMe)
 	dev("POST "+clientAPI+"/logout", s.clientLogout)
+	appDownload := func(pattern string, h http.HandlerFunc) {
+		s.recordRoute(pattern, RouteMember)
+		device, web := s.clientAuth(h), s.requireRole(RouteMember, h)
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				device.ServeHTTP(w, r)
+				return
+			}
+			web.ServeHTTP(w, r)
+		})
+	}
+	appDownload("GET "+clientAPI+"/update", s.clientUpdateStatus)
+	appDownload("POST "+clientAPI+"/update/app", s.clientUpdatePrepare)
+	appDownload("GET "+clientAPI+"/update/app/file", s.clientUpdateFile)
+	dev("POST "+clientAPI+"/update/server/check", s.clientUpdateServerCheck)
+	dev("POST "+clientAPI+"/update/server/install", s.clientUpdateServerInstall)
 
 	// SSE 实时事件流（支持 Bearer Header 与 ?token= 查询参数兼容）
 	s.recordRoute("GET "+clientAPI+"/live", RouteClient)
@@ -133,6 +149,7 @@ func (s *Server) clientPing(w http.ResponseWriter, r *http.Request) {
 		"comments":  s.Comments != nil,
 		"outputs":   s.Xiaomi != nil || s.Remote != nil || s.Cast != nil,
 		"users":     true,
+		"update":    s.Update != nil,
 	}
 	multiUser := false
 	if s.Store != nil {
@@ -141,13 +158,14 @@ func (s *Server) clientPing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"server_id":        serverID,
-		"name":             s.clientServerName(),
-		"version":          s.Build.Version,
-		"protocol_version": clientProtocolVersion,
-		"multi_user":       multiUser,
-		"time":             time.Now().UTC().Format(time.RFC3339),
-		"capabilities":     capabilities,
+		"server_id":           serverID,
+		"name":                s.clientServerName(),
+		"version":             s.Build.Version,
+		"protocol_version":    clientProtocolVersion,
+		"min_client_protocol": 1,
+		"multi_user":          multiUser,
+		"time":                time.Now().UTC().Format(time.RFC3339),
+		"capabilities":        capabilities,
 	})
 }
 
@@ -311,5 +329,5 @@ func (s *Server) clientLive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "no_live", "实时事件流暂不可用")
 		return
 	}
-	s.liveEvents(w, r)
+	s.liveEventsWithUpdates(w, r, s.clientUpdateEvents(r))
 }

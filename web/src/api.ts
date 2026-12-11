@@ -3,7 +3,7 @@
 import { learnSources } from './route';
 
 /** 赞赏进度：仓库里 funding/progress.json 的内容，和它从哪里读到。 */
-export interface Funding { raised: number; backers?: number; updated?: string; note?: string; goals: { at: number; title: string; detail?: string }[];
+export interface Funding { raised: number; backers?: number; updated?: string; note?: string; goals: { at: number; title: string; detail?: string; was?: number; why?: string }[];
   from: 'self' | 'github' | 'mirror' | 'saved' | 'builtin'; fetched_ms?: number; error?: string; partners?: Partner[] }
 /** One person on the list. Amounts are in fen; avatar is a file name under /api/about/partners/avatar/. */
 export interface Partner { id: number; name: string; avatar?: string; message?: string; amount: number; count?: number; first_at?: string; last_at?: string }
@@ -826,7 +826,27 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
 /** Counts changes to which online sources are on: what they found before is not kept past one. */
 export const sources = { turn: 0 };
 
+export type NativeAppTarget = 'android' | 'windows';
+export type NativeAppPackage = {
+  version: string;
+  phase: '' | 'download' | 'ready' | 'failed';
+  done?: number;
+  total?: number;
+  error?: string;
+  error_code?: 'asset_missing' | 'signature_invalid' | 'release_unreachable' | 'app_storage';
+};
+function nativeUpdateQuery(platform: NativeAppTarget) {
+  return new URLSearchParams({ platform, arch: platform === 'android' ? 'universal' : 'x64' });
+}
+export function nativeAppFileURL(platform: NativeAppTarget) {
+  return `/api/client/v1/update/app/file?${nativeUpdateQuery(platform)}`;
+}
+
 export const api = {
+  nativeAppPackage: (platform: NativeAppTarget, signal: AbortSignal) =>
+    request<{ app: NativeAppPackage }>('GET', `/api/client/v1/update?${nativeUpdateQuery(platform)}`, undefined, signal, 'no-store'),
+  prepareNativeApp: (platform: NativeAppTarget, signal: AbortSignal) =>
+    request<NativeAppPackage>('POST', `/api/client/v1/update/app?${nativeUpdateQuery(platform)}`, undefined, signal),
   tech: (ref: { track?: number; online?: string; kbps?: number; codec?: string }, signal?: AbortSignal) => request<SongTech>('GET', `/api/tech?${ref.track ? `track=${ref.track}${ref.kbps ? `&kbps=${ref.kbps}${ref.codec === 'aac' ? '&codec=aac' : ''}` : ''}` : `online=${encodeURIComponent(ref.online ?? '')}`}`, undefined, signal),
   versions: (title: string, artist: string, fresh = false, signal?: AbortSignal) => request<{ versions: SongVersion[] }>('GET', `/api/versions?${new URLSearchParams({ title, artist, ...(fresh ? { fresh: '1' } : {}) })}`, undefined, signal),
   speakerHandoff: (id: string, signal?: AbortSignal) => request<QueueScope & { run_id: number; items: TVRef[]; tracks: TVTrack[]; index: number; position_ms: number; mode: PlayMode }>('GET', `/api/devices/${encodeURIComponent(id)}/handoff`, undefined, signal),

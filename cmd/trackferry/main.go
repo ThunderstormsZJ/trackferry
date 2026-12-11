@@ -824,7 +824,8 @@ func serve() error {
 	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" {
 		checker.Installer = &update.Installer{Data: cfg.DataDir, Backup: st.Backup, Restart: func() { close(restart) }}
 	}
-	checker.SetTVDir(filepath.Join(update.Dir(cfg.DataDir), "tv"))
+	checker.SetClientAppDir(filepath.Join(cfg.DataDir, "apps"))
+	checker.MigrateLegacyTVCache(filepath.Join(update.Dir(cfg.DataDir), "tv"))
 	go checker.Run(ctx)
 	fund := &funding.Keeper{Client: checker.Client, Enabled: cfg.UpdateCheck, File: filepath.Join(update.Dir(cfg.DataDir), "funding.json"), Log: log}
 	atHome := home.New(home.Source{Hub: hub, Devices: st.Devices, Pending: st.PendingVolumes, Status: xm.PlayStatus,

@@ -5,7 +5,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::cache::{AudioCachePool, CacheConfig};
 use crate::client::TrackFerryClient;
 use crate::library::LibraryStore;
+use crate::library_mirror::LibraryMirror;
+use crate::library_queue::LibraryQueue;
 use crate::lyrics::locate_lyric_position;
 use crate::models::{
     AudioQuality, NetworkRoute, NetworkTransport, OutputTarget, OutputTargetKind, PlaybackState,
@@ -157,6 +159,190 @@ pub unsafe extern "C" fn tf_core_destroy(handle: *mut TfCoreHandle) {
 pub unsafe extern "C" fn tf_core_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_verify_release(
+    version: *const c_char,
+    platform: *const c_char,
+    sha256: *const c_char,
+    signature: *const c_char,
+) -> i32 {
+    let (Some(version), Some(platform), Some(sha256), Some(signature)) = (
+        cstr_to_option(version),
+        cstr_to_option(platform),
+        cstr_to_option(sha256),
+        cstr_to_option(signature),
+    ) else {
+        return 0;
+    };
+    i32::from(crate::release::verify_release(
+        &version, &platform, &sha256, &signature,
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_sha256_file(path: *const c_char) -> *mut c_char {
+    let Some(path) = cstr_to_option(path) else {
+        return err_json("缺少安装包路径");
+    };
+    match crate::release::sha256_file(Path::new(&path)) {
+        Ok(hash) => ok_json(hash),
+        Err(error) => err_json(&error.to_string()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn tf_queue_rule(
+    action: i32,
+    count: i32,
+    current: i32,
+    mode: i32,
+    argument: i32,
+    flags: i32,
+    seed: u64,
+) -> i32 {
+    crate::queue::playback_rule(action, count, current, mode, argument, flags, seed)
+}
+
+#[no_mangle]
+pub extern "C" fn tf_client_queue_open() -> *mut std::ffi::c_void {
+    Box::into_raw(Box::new(Mutex::new(crate::queue::ClientQueue::default()))).cast()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_client_queue_close(handle: *mut std::ffi::c_void) {
+    if !handle.is_null() {
+        drop(Box::from_raw(
+            handle.cast::<Mutex<crate::queue::ClientQueue>>(),
+        ));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_client_queue_call(
+    handle: *mut std::ffi::c_void,
+    command: *const c_char,
+) -> *mut c_char {
+    let Some(queue) = handle.cast::<Mutex<crate::queue::ClientQueue>>().as_ref() else {
+        return err_json("无效的播放队列");
+    };
+    let Some(command) = cstr_to_option(command) else {
+        return err_json("缺少队列操作");
+    };
+    match crate::queue::call_client_queue(queue, &command) {
+        Ok(result) => ok_json(result),
+        Err(error) => err_json(&error.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_lyrics_parse(command: *const c_char) -> *mut c_char {
+    let Some(command) = cstr_to_option(command) else {
+        return err_json("缺少歌词内容");
+    };
+    match serde_json::from_str(&command) {
+        Ok(request) => ok_json(crate::lyrics::parse_client_lyrics(request)),
+        Err(error) => err_json(&error.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_client_policy(command: *const c_char) -> *mut c_char {
+    let Some(command) = cstr_to_option(command) else {
+        return err_json("缺少规则输入");
+    };
+    match crate::client_policy::call(&command) {
+        Ok(result) => ok_json(result),
+        Err(error) => err_json(&error.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_queue_open(path: *const c_char) -> *mut std::ffi::c_void {
+    let Some(path) = cstr_to_option(path) else {
+        return std::ptr::null_mut();
+    };
+    match LibraryQueue::open(Path::new(&path)) {
+        Ok(queue) => Box::into_raw(Box::new(Mutex::new(queue))).cast(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_queue_restore(
+    path: *const c_char,
+    saved: *const c_char,
+) -> *mut std::ffi::c_void {
+    let (Some(path), Some(saved)) = (cstr_to_option(path), cstr_to_option(saved)) else {
+        return std::ptr::null_mut();
+    };
+    match LibraryQueue::open_with_order(Path::new(&path), Some(Path::new(&saved))) {
+        Ok(queue) => Box::into_raw(Box::new(Mutex::new(queue))).cast(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_queue_close(handle: *mut std::ffi::c_void) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle.cast::<Mutex<LibraryQueue>>()));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_queue_call(
+    handle: *mut std::ffi::c_void,
+    command: *const c_char,
+) -> *mut c_char {
+    let Some(queue) = handle.cast::<Mutex<LibraryQueue>>().as_ref() else {
+        return err_json("无效的曲库队列");
+    };
+    let Some(command) = cstr_to_option(command) else {
+        return err_json("缺少队列操作");
+    };
+    let Ok(mut queue) = queue.lock() else {
+        return err_json("队列锁异常");
+    };
+    match queue.call(&command) {
+        Ok(result) => ok_json(result),
+        Err(error) => err_json(&error.to_string()),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_open(path: *const c_char) -> *mut std::ffi::c_void {
+    let Some(path) = cstr_to_option(path) else {
+        return std::ptr::null_mut();
+    };
+    match LibraryMirror::open(Path::new(&path)) {
+        Ok(mirror) => Box::into_raw(Box::new(mirror)).cast(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_close(handle: *mut std::ffi::c_void) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle.cast::<LibraryMirror>()));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_library_call(
+    handle: *mut std::ffi::c_void,
+    command: *const c_char,
+) -> *mut c_char {
+    let Some(mirror) = handle.cast::<LibraryMirror>().as_ref() else {
+        return err_json("无效的 SQLite 曲库句柄");
+    };
+    let Some(command) = cstr_to_option(command) else {
+        return err_json("缺少 SQLite 曲库命令");
+    };
+    match mirror.call(&command) {
+        Ok(data) => ok_json(data),
+        Err(error) => err_json(&error.to_string()),
     }
 }
 

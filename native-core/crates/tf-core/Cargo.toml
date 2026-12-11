@@ -10,10 +10,16 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 rusqlite.workspace = true
 ureq.workspace = true
+ring = "0.17"
+base64 = "0.22"
+jni = { version = "0.21", optional = true }
+
+[features]
+jni-test = ["dep:jni"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

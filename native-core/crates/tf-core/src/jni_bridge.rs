@@ -6,6 +6,7 @@
 //! - 音源展示规则（`sources.rs`）
 //! 零拷贝/粗粒度 JSON 暴露给 Android 原生客户端。
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use jni::objects::{JClass, JString};
@@ -13,6 +14,7 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 use crate::library::LibraryStore;
+use crate::library_mirror::LibraryMirror;
 use crate::models::{LibrarySyncDelta, Playlist};
 use crate::names::{artist_match, to_simplified};
 use crate::sources::SourceCatalog;
@@ -37,6 +39,154 @@ fn envelope_ok<T: serde::Serialize>(data: &T) -> String {
 
 fn envelope_err(msg: &str) -> String {
     serde_json::json!({ "ok": false, "error": msg }).to_string()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeVerifyRelease(
+    mut env: JNIEnv,
+    _class: JClass,
+    version: JString,
+    platform: JString,
+    sha256: JString,
+    signature: JString,
+) -> jboolean {
+    let version = read_jstring(&mut env, version);
+    let platform = read_jstring(&mut env, platform);
+    let sha256 = read_jstring(&mut env, sha256);
+    let signature = read_jstring(&mut env, signature);
+    if crate::release::verify_release(&version, &platform, &sha256, &signature) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeSha256File(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let path = read_jstring(&mut env, path);
+    let hash = crate::release::sha256_file(Path::new(&path)).unwrap_or_default();
+    into_jstring(&env, &hash)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeQueueRule(
+    _env: JNIEnv,
+    _class: JClass,
+    action: jint,
+    count: jint,
+    current: jint,
+    mode: jint,
+    argument: jint,
+    flags: jint,
+    seed: jlong,
+) -> jint {
+    crate::queue::playback_rule(action, count, current, mode, argument, flags, seed as u64)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeClientQueueOpen(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    crate::ffi::tf_client_queue_open() as jlong
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeClientQueueClose(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    crate::ffi::tf_client_queue_close(handle as *mut std::ffi::c_void);
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeClientQueueCall(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    command: JString,
+) -> jstring {
+    let Some(queue) = (handle as *mut Mutex<crate::queue::ClientQueue>).as_ref() else {
+        return into_jstring(&env, &envelope_err("无效的播放队列"));
+    };
+    let result = match crate::queue::call_client_queue(queue, &read_jstring(&mut env, command)) {
+        Ok(result) => envelope_ok(&result),
+        Err(error) => envelope_err(&error.to_string()),
+    };
+    into_jstring(&env, &result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeLyricsParse(
+    mut env: JNIEnv,
+    _class: JClass,
+    command: JString,
+) -> jstring {
+    let command = read_jstring(&mut env, command);
+    let result = match serde_json::from_str(&command) {
+        Ok(request) => envelope_ok(&crate::lyrics::parse_client_lyrics(request)),
+        Err(error) => envelope_err(&error.to_string()),
+    };
+    into_jstring(&env, &result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeClientPolicy(
+    mut env: JNIEnv,
+    _class: JClass,
+    command: JString,
+) -> jstring {
+    let result = match crate::client_policy::call(&read_jstring(&mut env, command)) {
+        Ok(result) => envelope_ok(&result),
+        Err(error) => envelope_err(&error.to_string()),
+    };
+    into_jstring(&env, &result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeMirrorOpen(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jlong {
+    let path = read_jstring(&mut env, path);
+    match LibraryMirror::open(Path::new(&path)) {
+        Ok(mirror) => Box::into_raw(Box::new(mirror)) as jlong,
+        Err(_) => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeMirrorClose(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if handle != 0 {
+        drop(Box::from_raw(handle as *mut LibraryMirror));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_trackferry_nativeapp_core_TfCoreBridge_nativeMirrorCall(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    command: JString,
+) -> jstring {
+    let Some(mirror) = (handle as *const LibraryMirror).as_ref() else {
+        return into_jstring(&env, &envelope_err("无效的 SQLite 曲库句柄"));
+    };
+    let raw = read_jstring(&mut env, command);
+    match mirror.call(&raw) {
+        Ok(data) => into_jstring(&env, &format!(r#"{{"ok":true,"data":{data}}}"#)),
+        Err(error) => into_jstring(&env, &envelope_err(&error.to_string())),
+    }
 }
 
 #[no_mangle]

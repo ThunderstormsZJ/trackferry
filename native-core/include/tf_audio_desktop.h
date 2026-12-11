@@ -14,6 +14,7 @@ extern "C" {
  * 高频频谱与时钟通过 `tf_audio_read_spectrum` / `tf_audio_read_clock` 零拷贝原子快照拉取。
  */
 typedef struct TfAudioHandle TfAudioHandle;
+typedef struct TfAudioPreparedSource TfAudioPreparedSource;
 
 /** 创建桌面音频引擎（use_null_backend=true 时启用无声卡测试后端）。 */
 TfAudioHandle* tf_audio_create(bool use_null_backend);
@@ -26,6 +27,14 @@ void tf_audio_free_string(char* ptr);
 
 /** 播放本地音频文件（FLAC / WAV / MP3 / AAC / ALAC），NaN 表示无 ReplayGain 元数据。 */
 char* tf_audio_play_file(TfAudioHandle* handle, const char* path, float track_gain_db, float peak);
+
+TfAudioPreparedSource* tf_audio_desktop_prepare_http(
+    TfAudioHandle* handle, const char* url, const char* bearer, const char* cache_path
+);
+int32_t tf_audio_desktop_load_prepared(
+    TfAudioHandle* handle, TfAudioPreparedSource* source, double replay_gain_db, uint8_t gapless_preload
+);
+void tf_audio_desktop_destroy_prepared(TfAudioPreparedSource* source);
 
 /** 播放内置多风格合成测试音源（免登录测试模式）。 */
 char* tf_audio_play_synth(

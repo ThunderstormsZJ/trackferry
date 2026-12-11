@@ -22,6 +22,23 @@ void tf_core_destroy(TfCoreHandle* handle);
 /** 释放由 tf_core_* 返回的字符串内存。 */
 void tf_core_free_string(char* ptr);
 
+void* tf_library_open(const char* path);
+void tf_library_close(void* handle);
+char* tf_library_call(void* handle, const char* command);
+int32_t tf_queue_rule(int32_t action, int32_t count, int32_t current, int32_t mode,
+                      int32_t argument, int32_t flags, uint64_t seed);
+char *tf_lyrics_parse(const char *command);
+char *tf_client_policy(const char *command);
+int32_t tf_verify_release(const char *version, const char *platform, const char *sha256, const char *signature);
+char *tf_sha256_file(const char *path);
+void *tf_client_queue_open(void);
+void tf_client_queue_close(void *queue);
+char *tf_client_queue_call(void *queue, const char *command);
+void* tf_library_queue_open(const char* path);
+void* tf_library_queue_restore(const char* path, const char* saved);
+void tf_library_queue_close(void* handle);
+char* tf_library_queue_call(void* handle, const char* command);
+
 /** 一键进入免登录演示/测试模式并同步虚构曲库到本地 SQLite 镜像。 */
 char* tf_core_enter_sandbox(TfCoreHandle* handle);
 

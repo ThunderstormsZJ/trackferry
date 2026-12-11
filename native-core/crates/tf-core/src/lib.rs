@@ -6,18 +6,22 @@
 
 pub mod cache;
 pub mod client;
+mod client_policy;
 pub mod discovery;
 pub mod error;
 pub mod ffi;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", feature = "jni-test"))]
 pub mod jni_bridge;
 pub mod library;
+mod library_mirror;
+mod library_queue;
 pub mod live;
 pub mod lyrics;
 pub mod models;
 pub mod names;
 pub mod pinyin;
 pub mod queue;
+pub mod release;
 pub mod repository;
 pub mod routing;
 pub mod sandbox;

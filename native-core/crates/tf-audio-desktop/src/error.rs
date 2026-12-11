@@ -5,6 +5,9 @@ use thiserror::Error;
 /// 桌面音频引擎错误枚举。
 #[derive(Debug, Error)]
 pub enum AudioError {
+    #[error("等待音频缓冲")]
+    Buffering,
+
     /// 文件或流 IO 错误。
     #[error("音频 IO 错误: {0}")]
     Io(#[from] std::io::Error),

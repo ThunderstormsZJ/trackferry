@@ -303,6 +303,13 @@ pub struct Can {
     pub manage_lists: String,
 }
 
+pub(crate) fn alarm_access(all: bool, devices: &[String], device: Option<&str>) -> bool {
+    all || match device {
+        Some(id) => devices.iter().any(|allowed| allowed == id),
+        None => !devices.is_empty(),
+    }
+}
+
 impl Default for Can {
     fn default() -> Self {
         Self {
@@ -426,6 +433,8 @@ pub struct Track {
     /// 音频文件字节数。
     #[serde(default)]
     pub size: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_version: String,
 }
 
 impl Track {

@@ -37,6 +37,43 @@ impl SourceCatalog {
         Self::default()
     }
 
+    pub(crate) fn client_display_name(
+        source: &str,
+        origin: Option<&str>,
+        label: Option<&str>,
+    ) -> String {
+        let origin = origin.unwrap_or_default().trim().to_ascii_lowercase();
+        match origin.as_str() {
+            "qishui" => return "汽水音乐".to_owned(),
+            "qianqian" => return "千千音乐".to_owned(),
+            _ => {}
+        }
+        if let Some(name) = Self::origin_label(&origin) {
+            return name.to_owned();
+        }
+        let source = source.trim();
+        let key = source.to_ascii_lowercase();
+        let built_in = match key.as_str() {
+            "library" => Some("曲库"),
+            "xiaomi" => Some("小爱"),
+            "feiniu" => Some("飞牛音乐"),
+            "folder" => Some("音乐文件夹"),
+            "navidrome" => Some("Navidrome"),
+            "jellyfin" => Some("Jellyfin"),
+            "emby" => Some("Emby"),
+            "kuwo" | "kugou" | "migu" | "netease" => Self::origin_label(&key),
+            _ => None,
+        };
+        built_in
+            .or(label.filter(|name| !name.trim().is_empty()))
+            .unwrap_or(if key.starts_with("subsonic-") {
+                "我的服务器"
+            } else {
+                source
+            })
+            .to_owned()
+    }
+
     /// 吸收服务端 `/api/sources` 下发的音源列表（支持动态 Subsonic 实例名、品牌与自定义角标）。
     pub fn learn_sources(&mut self, list: &[SourceMeta]) {
         self.labels.clear();

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{TfError, TfResult};
 use crate::library::LibraryStore;
+use crate::library_mirror::LibrarySync;
 use crate::models::{
     Album, Artist, AudioQuality, Chart, CommentPage, DeviceKind, HereListResponse, LibraryStats,
     LibrarySyncDelta, LyricDocument, MeInfo, NetworkRoute, NetworkTransport, OnlineSearchResult,
@@ -397,37 +398,27 @@ impl TrackFerryClient {
 
     /// 将服务端曲库完整同步（全量分页 / 增量版本推进 + `catalog_tag` + 权威歌单）落入本地 SQLite。
     pub fn sync_library_all(&self, store: &mut LibraryStore) -> TfResult<LibraryStats> {
-        let mut since = store.library_version()?;
-        let catalog_tag = store.catalog_tag()?;
-        let mut cursor: i64 = 0;
-        let mut is_first_page = true;
-
-        for _ in 0..500 {
-            let mut path = format!("/api/client/v1/library/sync?since={}&limit=500", since);
-            if cursor > 0 {
-                path.push_str(&format!("&cursor={}", cursor));
-            }
-            if is_first_page && !catalog_tag.is_empty() {
-                path.push_str(&format!("&catalog_tag={}", url_encode(&catalog_tag)));
-            }
-            let delta: LibrarySyncDelta = self.get_json(&path)?;
-            store.apply_sync_page(&delta, is_first_page)?;
-            is_first_page = false;
-
-            if !delta.has_more {
-                break;
-            }
-            if delta.full_reset {
-                if delta.next_cursor <= cursor {
-                    break;
+        let mut sync = LibrarySync::start(store, false)?;
+        let result = (|| -> TfResult<()> {
+            while let Some(request) = sync.request() {
+                let mut path = format!(
+                    "/api/client/v1/library/sync?since={}&limit=500",
+                    request.since
+                );
+                if request.cursor > 0 {
+                    path.push_str(&format!("&cursor={}", request.cursor));
                 }
-                cursor = delta.next_cursor;
-            } else {
-                if delta.library_version <= since {
-                    break;
+                if !request.catalog_tag.is_empty() {
+                    path.push_str(&format!("&catalog={}", url_encode(&request.catalog_tag)));
                 }
-                since = delta.library_version;
+                let delta: LibrarySyncDelta = self.get_json(&path)?;
+                sync.apply(store, &delta)?;
             }
+            store.finish_sync(true)
+        })();
+        if let Err(error) = result {
+            let _ = store.finish_sync(false);
+            return Err(error);
         }
 
         // 同步刷新全来源歌单（本地 + 飞牛 + 曲库服务器），解决只看 /library/sync 漏歌单的问题

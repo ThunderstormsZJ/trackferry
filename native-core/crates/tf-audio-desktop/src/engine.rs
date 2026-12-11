@@ -44,9 +44,23 @@ pub struct EngineSnapshot {
 }
 
 /// 内部播放控制指令。
+enum DecoderInput {
+    File(PathBuf),
+    Prepared(Box<dyn PcmSource>),
+}
+
+impl DecoderInput {
+    fn open(self) -> AudioResult<Box<dyn PcmSource>> {
+        match self {
+            Self::File(path) => Ok(Box::new(SymphoniaDecoder::open_file(path)?)),
+            Self::Prepared(decoder) => Ok(decoder),
+        }
+    }
+}
+
 enum EngineCommand {
-    PlayFile {
-        path: PathBuf,
+    PlaySource {
+        source: DecoderInput,
         track_gain_db: Option<f32>,
         album_gain_db: Option<f32>,
         peak: Option<f32>,
@@ -58,8 +72,8 @@ enum EngineCommand {
         duration_ms: u64,
         reply: Option<mpsc::SyncSender<AudioResult<()>>>,
     },
-    PreloadNextFile {
-        path: PathBuf,
+    PreloadNextSource {
+        source: DecoderInput,
     },
     PreloadNextSynth {
         style: String,
@@ -105,6 +119,7 @@ struct SharedAtomics {
     exclusive: AtomicBool,
     gapless_preloaded: AtomicBool,
     seek_generation: AtomicU64,
+    seekable: AtomicBool,
     frame_sequence: AtomicU64,
     crossfade_ms: AtomicU32,
     spectrum: Arc<SpectrumSnapshot>,
@@ -157,6 +172,7 @@ impl DesktopAudioEngine {
             exclusive: AtomicBool::new(false),
             gapless_preloaded: AtomicBool::new(false),
             seek_generation: AtomicU64::new(0),
+            seekable: AtomicBool::new(true),
             frame_sequence: AtomicU64::new(0),
             crossfade_ms: AtomicU32::new(0),
             spectrum: spectrum.clone(),
@@ -200,8 +216,8 @@ impl DesktopAudioEngine {
         album_gain_db: Option<f32>,
         peak: Option<f32>,
     ) -> AudioResult<()> {
-        self.send(EngineCommand::PlayFile {
-            path: path.into(),
+        self.send(EngineCommand::PlaySource {
+            source: DecoderInput::File(path.into()),
             track_gain_db,
             album_gain_db,
             peak,
@@ -217,9 +233,38 @@ impl DesktopAudioEngine {
         album_gain_db: Option<f32>,
         peak: Option<f32>,
     ) -> AudioResult<()> {
+        self.play_source_sync(
+            DecoderInput::File(path.into()),
+            track_gain_db,
+            album_gain_db,
+            peak,
+        )
+    }
+
+    pub(crate) fn load_prepared(
+        &self,
+        decoder: Box<dyn PcmSource>,
+        track_gain_db: Option<f32>,
+        preload: bool,
+    ) -> AudioResult<()> {
+        let source = DecoderInput::Prepared(decoder);
+        if preload {
+            self.send(EngineCommand::PreloadNextSource { source })
+        } else {
+            self.play_source_sync(source, track_gain_db, None, None)
+        }
+    }
+
+    fn play_source_sync(
+        &self,
+        source: DecoderInput,
+        track_gain_db: Option<f32>,
+        album_gain_db: Option<f32>,
+        peak: Option<f32>,
+    ) -> AudioResult<()> {
         let (rtx, rrx) = mpsc::sync_channel(1);
-        self.send(EngineCommand::PlayFile {
-            path: path.into(),
+        self.send(EngineCommand::PlaySource {
+            source,
             track_gain_db,
             album_gain_db,
             peak,
@@ -264,7 +309,9 @@ impl DesktopAudioEngine {
 
     /// 预加载下一首本地音频文件（无缝切歌 Gapless）。
     pub fn preload_next_file(&self, path: impl Into<PathBuf>) -> AudioResult<()> {
-        self.send(EngineCommand::PreloadNextFile { path: path.into() })
+        self.send(EngineCommand::PreloadNextSource {
+            source: DecoderInput::File(path.into()),
+        })
     }
 
     /// 预加载下一首合成音源（用于免登录测试模式验证 Gapless 无缝衔接）。
@@ -308,11 +355,13 @@ impl DesktopAudioEngine {
     }
 
     pub fn seek_ms(&self, position_ms: u64) -> AudioResult<()> {
-        self.shared.seek_generation.fetch_add(1, Ordering::Relaxed);
-        self.send(EngineCommand::Seek(position_ms))
+        self.seek_ms_with_generation(position_ms).map(|_| ())
     }
 
     pub fn seek_ms_with_generation(&self, position_ms: u64) -> AudioResult<u64> {
+        if !self.shared.seekable.load(Ordering::Relaxed) {
+            return Err(AudioError::UnsupportedFormat("音源暂不支持拖动".to_owned()));
+        }
         let gen = self.shared.seek_generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.send(EngineCommand::Seek(position_ms))?;
         Ok(gen)
@@ -491,6 +540,7 @@ fn run_audio_worker(
         shared
             .duration_ms
             .store(info.duration_ms, Ordering::Relaxed);
+        shared.seekable.store(src.is_seekable(), Ordering::Relaxed);
         shared
             .output_latency_ms
             .store(backend.output_latency_ms(), Ordering::Relaxed);
@@ -524,20 +574,20 @@ fn run_audio_worker(
                     shared.is_playing.store(false, Ordering::Relaxed);
                     return;
                 }
-                EngineCommand::PlayFile {
-                    path,
+                EngineCommand::PlaySource {
+                    source,
                     track_gain_db,
                     album_gain_db,
                     peak,
                     reply,
                 } => {
-                    let res = match SymphoniaDecoder::open_file(&path) {
+                    let res = match source.open() {
                         Ok(dec) => {
                             rg.configure_for_track(track_gain_db, album_gain_db, peak);
                             match open_output_for_source(
                                 &mut backend,
                                 selected_device_id.as_deref(),
-                                &dec,
+                                dec.as_ref(),
                                 share_mode,
                                 &mut eq,
                                 &mut spectrum,
@@ -546,7 +596,7 @@ fn run_audio_worker(
                                 Ok(()) => {
                                     *shared.last_error.lock().unwrap() = None;
                                     fade.start_ramp(0.0, 1.0, 20, dec.format_info().sample_rate);
-                                    current_source = Some(Box::new(dec));
+                                    current_source = Some(dec);
                                     is_playing = true;
                                     shared.position_ms.store(0, Ordering::Relaxed);
                                     shared.is_playing.store(true, Ordering::Relaxed);
@@ -611,9 +661,9 @@ fn run_audio_worker(
                         let _ = tx.send(res);
                     }
                 }
-                EngineCommand::PreloadNextFile { path } => {
-                    if let Ok(dec) = SymphoniaDecoder::open_file(&path) {
-                        next_source = Some(Box::new(dec));
+                EngineCommand::PreloadNextSource { source } => {
+                    if let Ok(dec) = source.open() {
+                        next_source = Some(dec);
                         shared.gapless_preloaded.store(true, Ordering::Relaxed);
                     }
                 }
@@ -658,6 +708,7 @@ fn run_audio_worker(
                     current_source = None;
                     shared.is_playing.store(false, Ordering::Relaxed);
                     shared.position_ms.store(0, Ordering::Relaxed);
+                    shared.seekable.store(true, Ordering::Relaxed);
                     let _ = backend.flush();
                 }
                 EngineCommand::Seek(target_ms) => {
@@ -817,6 +868,9 @@ fn run_audio_worker(
                         shared
                             .duration_ms
                             .store(upcoming.format_info().duration_ms, Ordering::Relaxed);
+                        shared
+                            .seekable
+                            .store(upcoming.is_seekable(), Ordering::Relaxed);
                     }
                     shared.position_ms.store(0, Ordering::Relaxed);
                     current_source = Some(upcoming);
@@ -852,6 +906,9 @@ fn run_audio_worker(
                 if shared.backend_name == "null" {
                     thread::sleep(Duration::from_millis(2));
                 }
+            }
+            Err(AudioError::Buffering) => {
+                thread::sleep(Duration::from_millis(2));
             }
             Err(e) => {
                 *shared.last_error.lock().unwrap() = Some(e.to_string());

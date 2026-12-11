@@ -5,8 +5,52 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{TfError, TfResult};
 use crate::models::{AudioQuality, NetworkRoute, NetworkTransport, PingInfo, ServerProfile};
+
+pub(crate) fn server_identity_matches(expected: &str, actual: &str) -> bool {
+    !actual.trim().is_empty() && (expected.trim().is_empty() || expected == actual)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ClientPlatform {
+    Android,
+    Windows,
+    AndroidTv,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ClientRouteRequest {
+    platform: ClientPlatform,
+    lan: bool,
+    wan: bool,
+    local_network: bool,
+    #[serde(default)]
+    force_wan: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ClientRoutePlan {
+    lan: bool,
+    wan: bool,
+    lan_uses_wan_timeout: bool,
+}
+
+pub(crate) fn client_route_plan(request: ClientRouteRequest) -> ClientRoutePlan {
+    let only_lan = request.lan && !request.wan;
+    let can_probe_lan = match request.platform {
+        ClientPlatform::Windows => true,
+        ClientPlatform::Android | ClientPlatform::AndroidTv => request.local_network || only_lan,
+    };
+    ClientRoutePlan {
+        lan: request.lan && !request.force_wan && can_probe_lan,
+        wan: request.wan,
+        lan_uses_wan_timeout: only_lan && !matches!(request.platform, ClientPlatform::Windows),
+    }
+}
 
 /// 探测回调函数抽象（便于真实 HTTP 客户端与单元测试注入）。
 pub trait PingProber: Send + Sync {
@@ -180,7 +224,7 @@ impl RouteSelector {
 
     fn verify_or_bind_server_id(&mut self, info: &PingInfo) -> TfResult<()> {
         if let Some(expected) = &self.profile.server_id {
-            if expected != &info.server_id {
+            if !server_identity_matches(expected, &info.server_id) {
                 return Err(TfError::ServerMismatch {
                     expected: expected.clone(),
                     actual: info.server_id.clone(),

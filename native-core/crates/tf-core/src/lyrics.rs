@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::models::{LyricDocument, LyricLine, WordTiming};
 
 /// 当前播放时刻对应的歌词高亮定位结果。
@@ -40,7 +42,7 @@ pub fn parse_lrc(
         }
 
         let (timestamps, body) = extract_line_timestamps(line);
-        if timestamps.is_empty() {
+        if timestamps.is_empty() || body.is_empty() {
             continue;
         }
 
@@ -74,7 +76,7 @@ pub fn parse_lrc(
         }
     }
 
-    // 若提供独立翻译 LRC，则按最接近时间戳（±120ms 容差）合并
+    // 若提供独立翻译 LRC，则按最接近时间戳合并
     if let Some(trans_raw) = translation_lrc {
         for raw_line in trans_raw.lines() {
             let line = raw_line.trim();
@@ -89,7 +91,7 @@ pub fn parse_lrc(
                 } else if let Some((_, nearest)) = grouped
                     .iter_mut()
                     .min_by_key(|(k, _)| k.abs_diff(ts))
-                    .filter(|(k, _)| k.abs_diff(ts) <= 120)
+                    .filter(|(k, _)| k.abs_diff(ts) <= 150)
                 {
                     nearest.translation = Some(trans_text.to_string());
                 }
@@ -98,20 +100,20 @@ pub fn parse_lrc(
     }
 
     let mut lines: Vec<LyricLine> = grouped.into_values().collect();
-    // 补齐每行结束时间与最后一个逐字片段的结束时间
-    for i in 0..lines.len() {
-        let next_start = lines.get(i + 1).map(|l| l.start_ms);
-        if let Some(ns) = next_start {
-            lines[i].end_ms = Some(ns);
-            if let Some(last_word) = lines[i].words.last_mut() {
-                if last_word.end_ms <= last_word.start_ms {
-                    last_word.end_ms = ns.max(last_word.start_ms + 250);
-                }
-            }
-        } else if let Some(last_word) = lines[i].words.last_mut() {
-            if last_word.end_ms <= last_word.start_ms {
-                last_word.end_ms = last_word.start_ms + 800;
-            }
+    for index in 0..lines.len() {
+        let end = lines.get(index + 1).map_or_else(
+            || lines[index].start_ms.saturating_add(5000),
+            |line| line.start_ms,
+        );
+        let line = &mut lines[index];
+        line.end_ms = Some(end);
+        for word_index in 0..line.words.len() {
+            let start = line.words[word_index].start_ms;
+            let word_end = line
+                .words
+                .get(word_index + 1)
+                .map_or_else(|| end.max(start.saturating_add(250)), |word| word.start_ms);
+            line.words[word_index].end_ms = word_end.max(start.saturating_add(80));
         }
     }
 
@@ -123,6 +125,75 @@ pub fn parse_lrc(
         is_instrumental,
         lines,
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LyricsRequest {
+    #[serde(default)]
+    id: String,
+    lrc: String,
+    translation: Option<String>,
+    #[serde(default)]
+    bake_offset: bool,
+    #[serde(default)]
+    user_offset: i64,
+    #[serde(default)]
+    instrumental: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ClientLyrics {
+    #[serde(flatten)]
+    document: LyricDocument,
+    plain_lines: Vec<String>,
+}
+
+pub(crate) fn parse_client_lyrics(request: LyricsRequest) -> ClientLyrics {
+    let translation = request.translation.as_deref();
+    let source = if request.instrumental {
+        ""
+    } else {
+        &request.lrc
+    };
+    let mut document = parse_lrc(request.id, source, translation);
+    let mut plain_lines = Vec::new();
+    if document.lines.is_empty() {
+        plain_lines.extend(
+            source
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !is_metadata(line))
+                .map(str::to_owned),
+        );
+        document.is_instrumental = plain_lines.is_empty();
+    }
+    if request.bake_offset {
+        let embedded = document.offset_ms;
+        let shifted = |value: u64| value.saturating_add_signed(embedded.saturating_neg());
+        for line in &mut document.lines {
+            line.start_ms = shifted(line.start_ms);
+            line.end_ms = line.end_ms.map(shifted);
+            for word in &mut line.words {
+                word.start_ms = shifted(word.start_ms);
+                word.end_ms = shifted(word.end_ms);
+            }
+        }
+        document.offset_ms = 0;
+    }
+    document.offset_ms = document.offset_ms.saturating_add(request.user_offset);
+    ClientLyrics {
+        document,
+        plain_lines,
+    }
+}
+
+fn is_metadata(line: &str) -> bool {
+    line.strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .and_then(|value| value.split_once(':'))
+        .is_some_and(|(name, _)| {
+            !name.trim().is_empty() && name.trim().bytes().all(|byte| byte.is_ascii_alphabetic())
+        })
 }
 
 /// 将 `LyricDocument` 写回标准 LRC 文本（包含最新 `[offset:xxx]`）。
@@ -198,12 +269,9 @@ pub fn locate_lyric_position(doc: &LyricDocument, position_ms: u64) -> Option<Ly
 }
 
 fn parse_offset_tag(line: &str) -> Option<i64> {
-    let lower = line.to_ascii_lowercase();
-    if lower.starts_with("[offset:") && lower.ends_with(']') {
-        let inner = &lower[8..lower.len() - 1];
-        return inner.trim().parse::<i64>().ok();
-    }
-    None
+    let (name, value) = line.strip_prefix('[')?.strip_suffix(']')?.split_once(':')?;
+    name.trim().eq_ignore_ascii_case("offset").then_some(())?;
+    value.trim().parse().ok()
 }
 
 fn extract_line_timestamps(mut line: &str) -> (Vec<u64>, &str) {
@@ -273,18 +341,24 @@ fn parse_word_timings(body: &str) -> (String, Vec<WordTiming>) {
 fn parse_timestamp_str(s: &str) -> Option<u64> {
     let (min_str, sec_part) = s.trim().split_once(':')?;
     let minutes: u64 = min_str.parse().ok()?;
-    let (sec_str, frac_str) = match sec_part.split_once('.') {
+    let (sec_str, frac_str) = match sec_part.split_once(['.', ':']) {
         Some((a, b)) => (a, b),
         None => (sec_part, "0"),
     };
     let seconds: u64 = sec_str.parse().ok()?;
+    if !frac_str.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let frac_ms: u64 = match frac_str.len() {
         0 => 0,
         1 => frac_str.parse::<u64>().ok()? * 100,
         2 => frac_str.parse::<u64>().ok()? * 10,
         _ => frac_str[..3].parse::<u64>().ok()?,
     };
-    Some(minutes * 60_000 + seconds * 1_000 + frac_ms)
+    minutes
+        .checked_mul(60_000)?
+        .checked_add(seconds.checked_mul(1_000)?)?
+        .checked_add(frac_ms)
 }
 
 fn format_timestamp(ms: u64) -> String {

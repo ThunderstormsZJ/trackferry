@@ -25,3 +25,11 @@ tempfile = "3.13"
 [profile.release]
 lto = true
 codegen-units = 1
+
+# 安卓包：在 release 基础上按体积优化、去调试符号。
+# tf-core 没有捕获 panic，跨 JNI 的 panic 本来就会中止，所以 abort 不改变行为。
+[profile.android]
+inherits = "release"
+opt-level = "z"
+strip = true
+panic = "abort"

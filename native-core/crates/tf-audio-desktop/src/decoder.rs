@@ -5,18 +5,20 @@ use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::error::{AudioError, AudioResult};
+use crate::range_source::{HttpRangeSource, ReadGeneration};
 
 /// 音频流格式元信息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,10 @@ pub struct AudioFormatInfo {
 pub trait PcmSource: Send {
     /// 获取音频格式元信息。
     fn format_info(&self) -> &AudioFormatInfo;
+
+    fn is_seekable(&self) -> bool {
+        true
+    }
 
     /// 读取下一块交错 32-bit float PCM 帧（最多 `max_frames` 帧，每帧包含 `channels` 个采样点）。
     /// 返回 `Ok(0)` 表示播放至文件末尾（EOF）。
@@ -56,6 +62,19 @@ pub struct SymphoniaDecoder {
 }
 
 impl SymphoniaDecoder {
+    pub(crate) fn open_http(
+        agent: ureq::Agent,
+        url: String,
+        bearer: Option<String>,
+        cache: Option<&Path>,
+    ) -> AudioResult<(Self, Arc<ReadGeneration>, bool)> {
+        let generation = Arc::new(ReadGeneration::default());
+        let source = HttpRangeSource::open(agent, url, bearer, cache, generation.clone())?;
+        let seekable = source.is_seekable();
+        let stream = MediaSourceStream::new(Box::new(source), Default::default());
+        Ok((Self::from_mss(stream, Hint::new())?, generation, seekable))
+    }
+
     /// 从本地文件路径打开解码器。
     pub fn open_file(path: impl AsRef<Path>) -> AudioResult<Self> {
         let path = path.as_ref();

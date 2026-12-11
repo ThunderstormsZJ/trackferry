@@ -1,9 +1,313 @@
 //! 播放队列模型：顺序、洗牌随机（排除已播历史）、单曲循环、插播下一首、重排、移除与歌单进度持久化记忆。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{TfError, TfResult};
 use crate::models::{PlaylistProgress, QueueState, RepeatMode};
+
+pub(crate) fn playback_rule(
+    action: i32,
+    count: i32,
+    current: i32,
+    mode: i32,
+    argument: i32,
+    flags: i32,
+    seed: u64,
+) -> i32 {
+    match action {
+        0 => next_index(count, current, mode, flags, seed),
+        1 => {
+            if count <= 0 {
+                -1
+            } else if current > 0 {
+                current - 1
+            } else {
+                count - 1
+            }
+        }
+        2 => current.saturating_add(1).clamp(0, count.max(0)),
+        3 => moved_index(current, argument, flags),
+        4 => removed_index(current, argument, count),
+        5 => match (mode, flags & 1 != 0) {
+            (0, _) => 3,
+            (3, true) | (1, false) => 2,
+            (2, true) | (3, false) => 1,
+            _ => 0,
+        },
+        6 if count > 0 => argument.clamp(0, count - 1),
+        7 if (0..count).contains(&argument) => argument,
+        _ => -1,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum ClientQueueCommand {
+    Reset {
+        ids: Vec<String>,
+        index: i32,
+        seed: i64,
+    },
+    Select {
+        index: i32,
+    },
+    Insert {
+        id: String,
+        next: bool,
+        unique: bool,
+    },
+    Move {
+        from: i32,
+        to: i32,
+    },
+    Remove {
+        index: i32,
+        keep_one: bool,
+    },
+    PlayOrAppend {
+        id: String,
+    },
+    RefreshId {
+        index: i32,
+        id: String,
+    },
+    AppendUnique {
+        additions: Vec<String>,
+    },
+    Navigate {
+        previous: bool,
+        mode: i32,
+        flags: i32,
+    },
+}
+
+#[derive(Serialize)]
+pub(crate) struct ClientQueueChange {
+    current: i32,
+    position: i32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    appended: Vec<usize>,
+}
+
+pub(crate) struct ClientQueue {
+    ids: Vec<String>,
+    current: i32,
+    seed: u64,
+}
+
+impl Default for ClientQueue {
+    fn default() -> Self {
+        Self {
+            ids: Vec::new(),
+            current: -1,
+            seed: 0,
+        }
+    }
+}
+
+impl ClientQueue {
+    pub(crate) fn apply(&mut self, command: ClientQueueCommand) -> ClientQueueChange {
+        use ClientQueueCommand::*;
+        let count = self.ids.len() as i32;
+        let valid = |index| (0..count).contains(&index);
+        let mut position = -1;
+        let mut appended = Vec::new();
+        match command {
+            Reset { ids, index, seed } => {
+                self.ids = ids;
+                self.seed = seed as u64;
+                self.current = if index < 0 || self.ids.is_empty() {
+                    -1
+                } else {
+                    index.min(self.ids.len() as i32 - 1)
+                };
+                position = self.current;
+            }
+            Select { index } if valid(index) => {
+                self.current = index;
+                position = index;
+            }
+            Insert { id, next, unique } if !unique || !self.ids.contains(&id) => {
+                position = if next {
+                    (self.current + 1).clamp(0, count)
+                } else {
+                    count
+                };
+                self.ids.insert(position as usize, id);
+                if unique && count == 0 {
+                    self.current = 0;
+                }
+            }
+            Move { from, to } if valid(from) && valid(to) && from != to => {
+                let id = self.ids.remove(from as usize);
+                self.ids.insert(to as usize, id);
+                self.current = moved_index(self.current, from, to);
+                position = to;
+            }
+            Remove { index, keep_one } if valid(index) && (!keep_one || count > 1) => {
+                self.ids.remove(index as usize);
+                self.current = removed_index(self.current, index, count);
+                position = index;
+            }
+            PlayOrAppend { id } => {
+                position = self
+                    .ids
+                    .iter()
+                    .position(|queued| queued == &id)
+                    .map_or(count, |index| index as i32);
+                if position == count {
+                    self.ids.push(id);
+                }
+                self.current = position;
+            }
+            RefreshId { index, id } if valid(index) => {
+                self.ids[index as usize] = id;
+                position = index;
+            }
+            AppendUnique { additions } => {
+                let mut seen: HashSet<&str> = self.ids.iter().map(String::as_str).collect();
+                appended.extend(
+                    additions
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, id)| seen.insert(id).then_some(index)),
+                );
+                self.ids
+                    .extend(appended.iter().map(|index| additions[*index].clone()));
+            }
+            Navigate {
+                previous,
+                mode,
+                flags,
+            } => {
+                position = playback_rule(
+                    i32::from(previous),
+                    count,
+                    self.current,
+                    mode,
+                    0,
+                    flags,
+                    self.seed,
+                );
+            }
+            _ => {}
+        }
+        ClientQueueChange {
+            current: self.current,
+            position,
+            appended,
+        }
+    }
+}
+
+pub(crate) fn call_client_queue(
+    queue: &Mutex<ClientQueue>,
+    command: &str,
+) -> TfResult<ClientQueueChange> {
+    let command = serde_json::from_str(command)?;
+    let mut queue = queue
+        .lock()
+        .map_err(|_| TfError::InvalidArgument("队列锁异常".to_owned()))?;
+    Ok(queue.apply(command))
+}
+
+#[cfg(test)]
+#[test]
+fn client_queue_preserves_the_selected_occurrence_when_duplicates_move() {
+    let queue = Mutex::new(ClientQueue::default());
+    let apply = |command| call_client_queue(&queue, command).unwrap();
+    apply(r#"{"op":"reset","ids":["same","other","same"],"index":2,"seed":-1}"#);
+    assert_eq!(apply(r#"{"op":"move","from":2,"to":0}"#).current, 0);
+    assert_eq!(apply(r#"{"op":"remove","index":1,"keep_one":false}"#).current, 0);
+    assert_eq!(apply(r#"{"op":"append_unique","additions":["same","new","new"]}"#).appended, [1]);
+    assert_eq!(apply(r#"{"op":"navigate","previous":true,"mode":0,"flags":0}"#).position, 2);
+    assert_eq!(apply(r#"{"op":"play_or_append","id":"same"}"#).current, 0);
+}
+
+fn next_index(count: i32, current: i32, mode: i32, flags: i32, seed: u64) -> i32 {
+    if count <= 0 {
+        return -1;
+    }
+    if current < 0 {
+        return 0;
+    }
+    let index = current.min(count - 1);
+    let manual = flags & 1 != 0;
+    if mode == 2 && (!manual || flags & 4 != 0) {
+        return index;
+    }
+    if mode == 1 {
+        return shuffle_next(count, index, seed);
+    }
+    if index + 1 < count {
+        return index + 1;
+    }
+    if mode == 3 || (manual && (mode == 2 || flags & 2 != 0)) {
+        return 0;
+    }
+    -1
+}
+
+fn shuffle_next(count: i32, current: i32, seed: u64) -> i32 {
+    if count == 1 {
+        return 0;
+    }
+    let slots = count as u64;
+    let bits = (slots - 1).next_power_of_two().trailing_zeros() + 1;
+    let half = bits.div_ceil(2);
+    let mask = (1u64 << half) - 1;
+    let permute = |value: u64, inverse: bool| {
+        let (mut left, mut right) = (value >> half, value & mask);
+        for index in 0..4 {
+            let round = if inverse { 3 - index } else { index };
+            let input = if inverse { left } else { right };
+            let mixed = (input ^ seed.rotate_left(round * 13))
+                .wrapping_add(u64::from(round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mixed = (mixed ^ (mixed >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let value = (mixed ^ (mixed >> 32)) & mask;
+            (left, right) = if inverse {
+                (right ^ value, left)
+            } else {
+                (right, left ^ value)
+            };
+        }
+        (left << half) | right
+    };
+    let mut ordinal = permute(current as u64, true);
+    while ordinal >= slots {
+        ordinal = permute(ordinal, true);
+    }
+    let mut next = permute((ordinal + 1) % slots, false);
+    while next >= slots {
+        next = permute(next, false);
+    }
+    next as i32
+}
+
+pub(crate) fn moved_index(current: i32, from: i32, to: i32) -> i32 {
+    if current == from {
+        to
+    } else if from < current && current <= to {
+        current - 1
+    } else if to <= current && current < from {
+        current + 1
+    } else {
+        current
+    }
+}
+
+pub(crate) fn removed_index(current: i32, removed: i32, count_before: i32) -> i32 {
+    if count_before <= 1 {
+        -1
+    } else if removed < current {
+        current - 1
+    } else {
+        current.min(count_before - 2)
+    }
+}
 
 /// 播放队列管理器。
 #[derive(Debug, Clone)]
@@ -120,15 +424,7 @@ impl PlayQueue {
         self.items.insert(to, item);
 
         if let Some(cur) = self.current_index {
-            self.current_index = Some(if cur == from {
-                to
-            } else if from < cur && cur <= to {
-                cur - 1
-            } else if to <= cur && cur < from {
-                cur + 1
-            } else {
-                cur
-            });
+            self.current_index = Some(moved_index(cur as i32, from as i32, to as i32) as usize);
         }
         Ok(())
     }
@@ -142,11 +438,10 @@ impl PlayQueue {
         if self.items.is_empty() {
             self.current_index = None;
         } else if let Some(cur) = self.current_index {
-            if index < cur {
-                self.current_index = Some(cur - 1);
-            } else if index == cur {
-                self.current_index = Some(cur.min(self.items.len() - 1));
-            }
+            self.current_index =
+                Some(
+                    removed_index(cur as i32, index as i32, (self.items.len() + 1) as i32) as usize,
+                );
         }
         Ok(removed)
     }
@@ -287,6 +582,28 @@ impl PlayQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_queue_rules_visit_every_position_once_before_repeating() {
+        for count in [1, 2, 3, 17, 48, 97, 256] {
+            let mut visited = HashSet::new();
+            let mut current = count / 2;
+            let start = current;
+            for _ in 0..count {
+                assert!(
+                    visited.insert(current),
+                    "repeated position at count {count}"
+                );
+                current = playback_rule(0, count, current, 1, 0, 0, 2358);
+            }
+            assert_eq!(current, start);
+        }
+        assert_eq!(playback_rule(0, 8, 7, 0, 0, 0, 1), -1);
+        assert_eq!(playback_rule(0, 8, 7, 0, 0, 3, 1), 0);
+        assert_eq!(playback_rule(0, 8, 4, 2, 0, 0, 1), 4);
+        assert_eq!(playback_rule(0, 8, 4, 2, 0, 1, 1), 5);
+        assert_eq!(playback_rule(1, 8, 0, 0, 0, 0, 1), 7);
+    }
 
     #[test]
     fn shuffle_excludes_played_history_until_round_complete() {

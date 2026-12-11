@@ -10,3 +10,5 @@ pub mod engine;
 pub mod error;
 pub mod ffi;
 pub mod output;
+mod pcm_buffer;
+mod range_source;

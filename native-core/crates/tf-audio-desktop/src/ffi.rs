@@ -4,16 +4,24 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::path::Path;
+use std::sync::Mutex;
 
 use serde::Serialize;
 
+use crate::decoder::SymphoniaDecoder;
 use crate::dsp::EqPreset;
 use crate::engine::DesktopAudioEngine;
+use crate::pcm_buffer::BufferedPcm;
+use crate::range_source::audio_http_agent;
 
 /// 不透明桌面音频引擎句柄。
 pub struct TfAudioHandle {
     engine: DesktopAudioEngine,
+    http: ureq::Agent,
 }
+
+pub struct TfAudioPreparedSource(Mutex<Option<BufferedPcm>>);
 
 #[derive(Serialize)]
 struct AudioEnvelope<T: Serialize> {
@@ -29,6 +37,7 @@ struct AudioEnvelope<T: Serialize> {
 pub extern "C" fn tf_audio_create(use_null_backend: bool) -> *mut TfAudioHandle {
     Box::into_raw(Box::new(TfAudioHandle {
         engine: DesktopAudioEngine::start(use_null_backend),
+        http: audio_http_agent(),
     }))
 }
 
@@ -401,6 +410,7 @@ fn map_audio_error(err: &crate::error::AudioError, exclusive_requested: bool) ->
         }
         crate::error::AudioError::InvalidArgument(_) => TfNativeStatusC::InvalidArgument,
         crate::error::AudioError::Internal(_) => TfNativeStatusC::InternalError,
+        crate::error::AudioError::Buffering => TfNativeStatusC::InternalError,
     }
 }
 
@@ -439,6 +449,75 @@ pub unsafe extern "C" fn tf_audio_desktop_load_uri(
     match res {
         Ok(()) => TfNativeStatusC::Ok,
         Err(ref e) => map_audio_error(e, false),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_audio_desktop_prepare_http(
+    handle: *mut TfAudioHandle,
+    url_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    cache_path_utf8: *const c_char,
+) -> *mut TfAudioPreparedSource {
+    let Some(handle) = handle.as_ref() else {
+        return std::ptr::null_mut();
+    };
+    let Some(url) = cstr_to_option(url_utf8) else {
+        return std::ptr::null_mut();
+    };
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return std::ptr::null_mut();
+    }
+    let bearer = cstr_to_option(bearer_utf8);
+    let cache = cstr_to_option(cache_path_utf8);
+    match SymphoniaDecoder::open_http(
+        handle.http.clone(),
+        url,
+        bearer,
+        cache.as_deref().map(Path::new),
+    ) {
+        Ok((decoder, generation, seekable)) => {
+            match BufferedPcm::start(Box::new(decoder), seekable, generation) {
+                Ok(buffered) => {
+                    Box::into_raw(Box::new(TfAudioPreparedSource(Mutex::new(Some(buffered)))))
+                }
+                Err(_) => std::ptr::null_mut(),
+            }
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_audio_desktop_destroy_prepared(source: *mut TfAudioPreparedSource) {
+    if !source.is_null() {
+        drop(Box::from_raw(source));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tf_audio_desktop_load_prepared(
+    handle: *mut TfAudioHandle,
+    source: *mut TfAudioPreparedSource,
+    replay_gain_db: f64,
+    gapless_preload: u8,
+) -> TfNativeStatusC {
+    let Some(handle) = handle.as_ref() else {
+        return TfNativeStatusC::NotInitialized;
+    };
+    let Some(decoder) = source
+        .as_ref()
+        .and_then(|source| source.0.lock().ok()?.take())
+    else {
+        return TfNativeStatusC::InvalidArgument;
+    };
+    let gain = replay_gain_db.is_finite().then_some(replay_gain_db as f32);
+    match handle
+        .engine
+        .load_prepared(Box::new(decoder), gain, gapless_preload != 0)
+    {
+        Ok(()) => TfNativeStatusC::Ok,
+        Err(ref error) => map_audio_error(error, false),
     }
 }
 

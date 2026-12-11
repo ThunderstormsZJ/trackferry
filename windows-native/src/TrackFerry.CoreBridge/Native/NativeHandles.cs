@@ -125,3 +125,60 @@ public sealed class SafeTfAudioHandle : SafeHandle
         return true;
     }
 }
+
+public sealed class SafeTfAudioSourceHandle : SafeHandle
+{
+    public SafeTfAudioSourceHandle(IntPtr existingHandle) : base(IntPtr.Zero, ownsHandle: true)
+    {
+        SetHandle(existingHandle);
+    }
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        TfAudioNative.tf_audio_desktop_destroy_prepared(handle);
+        return true;
+    }
+}
+
+internal sealed class SafeTfLibraryHandle : SafeHandle
+{
+    public SafeTfLibraryHandle(IntPtr existingHandle) : base(IntPtr.Zero, ownsHandle: true)
+    {
+        SetHandle(existingHandle);
+    }
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        TfCoreNative.tf_library_close(handle);
+        return true;
+    }
+}
+
+internal sealed class SafeTfClientQueueHandle : SafeHandle
+{
+    internal SafeTfClientQueueHandle(IntPtr pointer) : base(IntPtr.Zero, ownsHandle: true) => SetHandle(pointer);
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        TfCoreNative.tf_client_queue_close(handle);
+        return true;
+    }
+}
+
+internal sealed class SafeTfLibraryQueueHandle : SafeHandle
+{
+    public SafeTfLibraryQueueHandle(IntPtr handle) : base(IntPtr.Zero, true) => SetHandle(handle);
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        TfCoreNative.tf_library_queue_close(handle);
+        return true;
+    }
+}

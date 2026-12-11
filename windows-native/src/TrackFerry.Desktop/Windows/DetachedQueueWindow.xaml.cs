@@ -102,14 +102,14 @@ public sealed partial class DetachedQueueWindow : Window
             _lastLyricIndex = -1;
             RenderQueueList();
         }
-        else if (store.Queue.Count != _lastQueueCount)
+        else if (store.QueueRevision != _lastQueueCount)
         {
             RenderQueueList();
         }
 
         FooterPlayIcon.Glyph = store.IsPlaying ? "\uE769" : "\uE768";
         FooterTimeText.Text = $"{TrackItem.FormatTime(TimeSpan.FromSeconds(store.DisplayedPositionSeconds))} / {TrackItem.FormatTime(TimeSpan.FromSeconds(store.DurationSeconds))}";
-        FooterCountText.Text = $"{store.Queue.Count} 首";
+        FooterCountText.Text = $"{store.QueueTotalCount} 首";
 
         if (!_showQueue &&
             store.ActiveLyricLineIndex != _lastLyricIndex &&
@@ -126,14 +126,32 @@ public sealed partial class DetachedQueueWindow : Window
     {
         var p = _services.ThemeManager.CurrentPalette;
         var store = _services.PlaybackStore;
-        _lastQueueCount = store.Queue.Count;
+        _lastQueueCount = store.QueueRevision;
         QueueItemsStack.Children.Clear();
+
+        if (store.HasPreviousQueuePage || store.HasNextQueuePage)
+        {
+            var paging = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var previous = new Button { Content = "上一页", IsEnabled = store.HasPreviousQueuePage };
+            var next = new Button { Content = "下一页", IsEnabled = store.HasNextQueuePage };
+            previous.Click += async (_, _) => { await store.BrowseQueuePageAsync(-1); RenderQueueList(); };
+            next.Click += async (_, _) => { await store.BrowseQueuePageAsync(1); RenderQueueList(); };
+            paging.Children.Add(previous);
+            paging.Children.Add(next);
+            paging.Children.Add(new TextBlock
+            {
+                Text = $"{store.QueuePageOffset + 1}–{store.QueuePageOffset + store.Queue.Count}",
+                Foreground = new SolidColorBrush(p.Ink2),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            QueueItemsStack.Children.Add(paging);
+        }
 
         for (var i = 0; i < store.Queue.Count; i++)
         {
             var t = store.Queue[i];
             var idx = i;
-            var isCurrent = store.CurrentTrack?.Id == t.Id;
+            var isCurrent = store.CurrentQueueIndex == i;
 
             var grid = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 7, 8, 7) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

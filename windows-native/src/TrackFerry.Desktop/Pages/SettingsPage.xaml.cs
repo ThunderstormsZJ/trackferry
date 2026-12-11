@@ -51,8 +51,11 @@ public sealed partial class SettingsPage : Page
             _services.EqualizerChanged += OnExternalEqChanged;
             _services.MediaAudioEngine.DevicesRefreshed -= OnAudioDevicesRefreshed;
             _services.MediaAudioEngine.DevicesRefreshed += OnAudioDevicesRefreshed;
+            _services.NativeUpdates.Changed += OnNativeUpdateStatusChanged;
             SyncEqControlsFromShared();
+            RenderNativeUpdateVersion();
             await RefreshServerAdminAsync();
+            RenderNativeUpdateVersion();
         };
         Unloaded += (_, _) =>
         {
@@ -60,6 +63,7 @@ public sealed partial class SettingsPage : Page
             _services.ThemeManager.BackdropChanged -= OnExternalBackdropChanged;
             _services.EqualizerChanged -= OnExternalEqChanged;
             _services.MediaAudioEngine.DevicesRefreshed -= OnAudioDevicesRefreshed;
+            _services.NativeUpdates.Changed -= OnNativeUpdateStatusChanged;
             StopLogStream();
             StopUpdatePoll();
         };
@@ -118,7 +122,7 @@ public sealed partial class SettingsPage : Page
         NeteaseGroupIcon.Source = BrandAssets.SourceIcon("netease");
         SubsonicGroupIcon.Source = BrandAssets.SourceIcon("subsonic");
         FeishuGroupIcon.Source = BrandAssets.SourceIcon("feishu");
-        AboutFishImage.Source = BrandAssets.FishMark();
+        AboutFishImage.Source = BrandAssets.AppTile();
         CrewArtImage.Source = BrandAssets.CrewArt();
         QrQqImage.Source = BrandAssets.QrQQ();
         QrWxImage.Source = BrandAssets.QrWX();
@@ -247,80 +251,55 @@ public sealed partial class SettingsPage : Page
     private async Task RefreshMultiUserCardAsync()
     {
         var palette = _services.ThemeManager.CurrentPalette;
-        var me = _services.CurrentMe;
-        var myDevices = await _services.ApiClient.GetMyDevicesAsync();
-        IReadOnlyList<UserAccountSummary> users = _services.CanSettings
-            ? await _services.ApiClient.GetUsersAsync()
-            : Array.Empty<UserAccountSummary>();
+        var user = _services.CurrentMe.User;
+        var canManageFamily = _services.CanSettings;
+        var devicesTask = _services.ApiClient.GetMyDevicesAsync();
+        var usersTask = canManageFamily ? _services.ApiClient.GetUsersAsync() : null;
+        var devices = await devicesTask;
+        var users = usersTask is null ? Array.Empty<UserAccountSummary>() : await usersTask;
 
-        var root = new StackPanel { Spacing = 10 };
-        root.Children.Add(new TextBlock
+        var root = new StackPanel { Spacing = 12 };
+        var heading = new Grid { ColumnSpacing = 12 };
+        heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var identity = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        identity.Children.Add(new TextBlock
         {
-            Text = $"我的账号 · {me.User.Name}（{(me.User.IsAdmin ? "管理员" : "家庭成员")} · {me.User.Username}）",
+            Text = "我的账号",
             FontSize = 15,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = new SolidColorBrush(palette.Ink)
         });
-        root.Children.Add(new TextBlock
+        var role = user.IsAdmin ? "管理员" : "家庭成员";
+        var identityText = user.Name == role ? $"{role} · {user.Username}" : $"{user.Name} · {role} · {user.Username}";
+        identity.Children.Add(new TextBlock
         {
-            Text = $"当前名下在线设备（{myDevices.Count} 台）：点击踢下线会立即作废该设备的登录状态。",
+            Text = identityText,
             FontSize = 12,
             Foreground = new SolidColorBrush(palette.Ink2),
             TextWrapping = TextWrapping.Wrap
         });
-        foreach (var dev in myDevices)
+        heading.Children.Add(identity);
+        var accountIcon = new FontIcon
         {
-            var row = new Grid { ColumnSpacing = 10 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(new TextBlock
-            {
-                Text = $"{dev.Name}{(dev.Current ? "（当前设备）" : "")} · {(dev.Kind == "web" ? "网页" : dev.Platform)}",
-                FontSize = 13,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = new SolidColorBrush(palette.Ink)
-            });
-            var dCopy = dev;
-            var kickBtn = new Button { Content = dCopy.Current ? "退出" : "踢下线", CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 4, 10, 4) };
-            kickBtn.Click += async (_, _) =>
-            {
-                await _services.ApiClient.KickMyDeviceAsync(dCopy.Kind, dCopy.Id);
-                await RefreshMultiUserCardAsync();
-            };
-            Grid.SetColumn(kickBtn, 1);
-            row.Children.Add(kickBtn);
-            root.Children.Add(row);
-        }
+            Glyph = "\uE77B",
+            FontSize = 18,
+            Foreground = new SolidColorBrush(palette.Stone)
+        };
+        Grid.SetColumn(accountIcon, 1);
+        heading.Children.Add(accountIcon);
+        root.Children.Add(heading);
 
-        if (_services.CanSettings)
+        var manageDevices = AccountAction("管理登录设备", $"{devices.Count} 台", palette);
+        manageDevices.Click += async (_, _) => await ShowAccountDevicesAsync();
+        root.Children.Add(AccountDivider(manageDevices, palette));
+
+        if (canManageFamily)
         {
-            root.Children.Add(new TextBlock
-            {
-                Text = $"家庭成员（共 {users.Count} 人）",
-                FontSize = 14,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Margin = new Thickness(0, 8, 0, 0),
-                Foreground = new SolidColorBrush(palette.Ink)
-            });
-            root.Children.Add(new TextBlock
-            {
-                Text = "新增成员、重置密码、分配歌单管理者与闹钟音箱授权请在网页端「设置 → 家庭成员」操作。",
-                FontSize = 12,
-                Foreground = new SolidColorBrush(palette.Ink2),
-                TextWrapping = TextWrapping.Wrap
-            });
-            foreach (var u in users)
-            {
-                var roleLabel = string.Equals(u.Role, "admin", StringComparison.OrdinalIgnoreCase) ? "管理员" : "成员";
-                var statusLabel = u.Disabled ? " · 已停用" : "";
-                root.Children.Add(new TextBlock
-                {
-                    Text = $"{u.DisplayName}（{u.Username} · {roleLabel}{statusLabel}）· {u.DeviceCount} 台设备 · {u.ListIds.Count} 张歌单 · {u.AlarmDevices.Count} 台音箱",
-                    FontSize = 12.5,
-                    Foreground = new SolidColorBrush(palette.Ink2),
-                    TextWrapping = TextWrapping.Wrap
-                });
-            }
+            var manageFamily = AccountAction("家庭成员", $"{users.Count} 人", palette);
+            manageFamily.Click += async (_, _) => await ShowFamilyMembersAsync(
+                await _services.ApiClient.GetUsersAsync());
+            root.Children.Add(AccountDivider(manageFamily, palette));
         }
 
         if (_multiUserAccountCard is null)
@@ -339,7 +318,169 @@ public sealed partial class SettingsPage : Page
         else
         {
             _multiUserAccountCard.Child = root;
+            _multiUserAccountCard.Background = new SolidColorBrush(_services.ThemeManager.GetCardGlassColor());
+            _multiUserAccountCard.BorderBrush = new SolidColorBrush(palette.Line);
         }
+    }
+
+    private static Border AccountDivider(UIElement child, TrackFerryPalette palette) => new()
+    {
+        BorderBrush = new SolidColorBrush(palette.Line),
+        BorderThickness = new Thickness(0, 1, 0, 0),
+        Child = child
+    };
+
+    private static Button AccountAction(string title, string count, TrackFerryPalette palette)
+    {
+        var content = new Grid { ColumnSpacing = 10 };
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        content.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+        var countText = new TextBlock { Text = count, FontSize = 12, Foreground = new SolidColorBrush(palette.Ink2), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(countText, 1);
+        content.Children.Add(countText);
+        var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 10, Foreground = new SolidColorBrush(palette.Ink2) };
+        Grid.SetColumn(chevron, 2);
+        content.Children.Add(chevron);
+        var button = new Button
+        {
+            Content = content,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Foreground = new SolidColorBrush(palette.Ink),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(4, 8, 4, 4),
+            CornerRadius = new CornerRadius(6)
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{title}，{count}");
+        return button;
+    }
+
+    private async Task ShowAccountDevicesAsync()
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var root = new StackPanel { Spacing = 8 };
+        var status = new TextBlock { Foreground = new SolidColorBrush(palette.Ink2), TextWrapping = TextWrapping.Wrap };
+        var rows = new StackPanel();
+        root.Children.Add(status);
+        root.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var dialog = AccountDialog("登录设备", root, palette);
+        var changed = false;
+
+        void Display(IReadOnlyList<UserDeviceEntry> devices)
+        {
+            status.Text = devices.Count == 0 ? "暂无登录设备" : $"{devices.Count} 台设备已登录。移除设备后，该设备需要重新登录。";
+            rows.Children.Clear();
+            foreach (var device in devices.OrderByDescending(device => device.Current))
+            {
+                var row = new Grid { Padding = new Thickness(0, 8, 0, 8), ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var description = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+                description.Children.Add(new TextBlock
+                {
+                    Text = device.Name, TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink)
+                });
+                var platform = device.Kind == "web" ? "网页" : device.Platform;
+                description.Children.Add(new TextBlock
+                {
+                    Text = device.Current ? $"当前设备 · {platform}" : platform,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontSize = 12, Foreground = new SolidColorBrush(palette.Ink2)
+                });
+                row.Children.Add(description);
+                var remove = new Button
+                {
+                    Content = device.Current ? "退出登录" : "移除",
+                    Background = new SolidColorBrush(Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    Foreground = new SolidColorBrush(palette.Stone),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, $"{remove.Content}：{device.Name}");
+                remove.Click += async (_, _) =>
+                {
+                    remove.IsEnabled = false;
+                    var result = await _services.ApiClient.KickMyDeviceAsync(device.Kind, device.Id);
+                    if (!result.Ok)
+                    {
+                        status.Text = result.Message;
+                        remove.IsEnabled = true;
+                        return;
+                    }
+                    changed = true;
+                    if (device.Current)
+                    {
+                        changed = false;
+                        dialog.Hide();
+                        _services.HandleTokenRevoked("已退出这台设备。");
+                        return;
+                    }
+                    Display(await _services.ApiClient.GetMyDevicesAsync());
+                };
+                Grid.SetColumn(remove, 1);
+                row.Children.Add(remove);
+                rows.Children.Add(AccountDivider(row, palette));
+            }
+        }
+
+        Display(await _services.ApiClient.GetMyDevicesAsync());
+        await dialog.ShowAsync();
+        if (changed && IsLoaded) await RefreshMultiUserCardAsync();
+    }
+
+    private async Task ShowFamilyMembersAsync(IReadOnlyList<UserAccountSummary> users)
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var root = new StackPanel { Spacing = 8 };
+        root.Children.Add(new TextBlock
+        {
+            Text = "成员和权限可在网页端「设置 → 家庭成员」管理。",
+            Foreground = new SolidColorBrush(palette.Ink2),
+            TextWrapping = TextWrapping.Wrap
+        });
+        var rows = new StackPanel();
+        foreach (var user in users)
+        {
+            var role = user.Role == "admin" ? "管理员" : "成员";
+            var status = user.Disabled ? " · 已停用" : "";
+            var panel = new StackPanel { Padding = new Thickness(0, 8, 0, 8), Spacing = 3 };
+            panel.Children.Add(new TextBlock { Text = user.DisplayName, Foreground = new SolidColorBrush(palette.Ink) });
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"{user.Username} · {role}{status} · {user.DeviceCount} 台设备 · {user.ListIds.Count} 张歌单 · {user.AlarmDevices.Count} 台音箱",
+                FontSize = 12, Foreground = new SolidColorBrush(palette.Ink2), TextWrapping = TextWrapping.Wrap
+            });
+            rows.Children.Add(AccountDivider(panel, palette));
+        }
+        root.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 360, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        await AccountDialog("家庭成员", root, palette).ShowAsync();
+    }
+
+    private ContentDialog AccountDialog(string title, FrameworkElement content, TrackFerryPalette palette)
+    {
+        var background = new SolidColorBrush(palette.Bg);
+        var foreground = new SolidColorBrush(palette.Ink);
+        var divider = new SolidColorBrush(palette.Line);
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            CloseButtonText = "完成",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            RequestedTheme = palette.IsDark ? ElementTheme.Dark : ElementTheme.Light,
+            Background = background,
+            Foreground = foreground,
+            BorderBrush = divider
+        };
+        dialog.Resources["ContentDialogTopOverlay"] = background;
+        dialog.Resources["ContentDialogSeparatorBorderBrush"] = divider;
+        dialog.Resources["ContentDialogMinWidth"] = Math.Min(500d, Math.Max(0d, XamlRoot.Size.Width - 48d));
+        return dialog;
     }
 
     private async Task RefreshServerAdminAsync()
@@ -706,11 +847,12 @@ public sealed partial class SettingsPage : Page
             UpdateEarlySwitch.IsOn = snap.UpdateEarly;
             InstallUpdateBtn.Visibility = (snap.UpdateInstallable && snap.HasUpdate) ? Visibility.Visible : Visibility.Collapsed;
 
-            if (!string.IsNullOrWhiteSpace(snap.UpdateNotes) || snap.HasUpdate)
+            if (snap.HasUpdate)
             {
                 UpdateNotesText.Visibility = Visibility.Visible;
                 var pub = !string.IsNullOrWhiteSpace(snap.UpdatePublishedAt) ? $"（发布于 {snap.UpdatePublishedAt}）" : "";
-                UpdateNotesText.Text = $"发现新版本 {snap.LatestVersion}{pub}：{snap.UpdateNotes ?? "包含问题修复与体验改进。"}";
+                var notes = string.IsNullOrWhiteSpace(snap.UpdateNotes) ? "包含问题修复与体验改进。" : snap.UpdateNotes;
+                UpdateNotesText.Text = $"发现新版本 {snap.LatestVersion}{pub}\n{notes}";
             }
             else if (!string.IsNullOrWhiteSpace(snap.UpdateFailedVersion))
             {
@@ -719,6 +861,7 @@ public sealed partial class SettingsPage : Page
             }
             else
             {
+                UpdateNotesText.Text = string.Empty;
                 UpdateNotesText.Visibility = Visibility.Collapsed;
             }
 
@@ -2788,12 +2931,40 @@ public sealed partial class SettingsPage : Page
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
+        await _services.NativeUpdates.RefreshAsync(checkRemote: _services.CanSettings);
+        if (_services.NativeUpdates.Status is not null)
+        {
+            RenderNativeUpdateVersion();
+            return;
+        }
+        if (!_services.CanSettings) return;
         NotifyFeedback((await _services.ApiClient.CheckUpdateAsync()).Message);
         await RefreshServerAdminAsync();
     }
 
     private async void OnInstallUpdateClick(object sender, RoutedEventArgs e)
     {
+        if (!_services.CanSettings) return;
+        if (_services.NativeUpdates.Status is { } status)
+        {
+            var text = $"{status.Server.Current} → {status.Server.Latest}\n\n更新时音乐服务会中断约半分钟，音箱正在播放的会停一下。";
+            var confirmation = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
+            var panel = new StackPanel { Spacing = 12 };
+            panel.Children.Add(confirmation);
+            if (status.Server.Notes is { Length: > 0 } markdown)
+            {
+                var notes = new TextBlock { TextWrapping = TextWrapping.Wrap };
+                MainWindow.RenderUpdateMarkdown(notes, markdown, 6);
+                panel.Children.Add(new ScrollViewer { Content = notes, MaxHeight = 220 });
+            }
+            var dialog = AccountDialog("更新服务端", panel, _services.ThemeManager.CurrentPalette);
+            dialog.PrimaryButtonText = "开始更新";
+            dialog.CloseButtonText = "稍后";
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+                await _services.NativeUpdates.InstallServerAsync();
+            RenderNativeUpdateVersion();
+            return;
+        }
         var ver = _lastSnap?.LatestVersion ?? "新版本";
         var runningVer = _lastSnap?.CurrentVersion ?? "";
         if (!await ConfirmAsync($"安装服务端更新 {ver}", $"服务端将先备份数据库，再下载并换上 {ver} 后自动重启，期间正在放的歌会停。新版本起不来时自动退回。确定立即安装吗？")) return;

@@ -21,6 +21,7 @@ namespace TrackFerry.Desktop.Services;
 public sealed class WindowsMediaAudioEngine : IAudioEngine
 {
     private readonly Func<string, string, string?, CancellationToken, Task<string?>> _streamDownloader;
+    private readonly Func<string> _streamCacheNamespace;
     private readonly SynthFallbackAudioEngine _sandboxFallback = new();
     private readonly MediaPlayer _player;
     private readonly MediaPlayer _previewPlayer;
@@ -69,9 +70,12 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
     public event EventHandler? TrackEnded;
     public event EventHandler? DevicesRefreshed;
 
-    public WindowsMediaAudioEngine(Func<string, string, string?, CancellationToken, Task<string?>> streamDownloader)
+    public WindowsMediaAudioEngine(
+        Func<string, string, string?, CancellationToken, Task<string?>> streamDownloader,
+        Func<string> streamCacheNamespace)
     {
         _streamDownloader = streamDownloader;
+        _streamCacheNamespace = streamCacheNamespace;
         _cacheDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "TrackFerry",
@@ -115,7 +119,15 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
     /// 通过长超时流式下载缓存为带真实扩展名的本地文件，按哈希通配复用缓存。
     /// </summary>
     public Task<string?> PrepareLocalPlayableFileAsync(TrackItem track, string streamUri, CancellationToken ct = default)
-        => ResolvePlayableLocalPathAsync(streamUri, track.Format, ct);
+        => ResolvePlayableLocalPathAsync(track, streamUri, ct);
+
+    public (string? CachedPath, string CachePath) GetRangeCachePaths(TrackItem track, string streamUri)
+    {
+        var hash = StreamCacheKey(track, streamUri);
+        var existing = FindCachedAudioByPrefix(_cacheDir, hash);
+        if (existing is null) TrimStreamCache();
+        return (existing, Path.Combine(_cacheDir, hash + ".audio"));
+    }
 
     public async Task LoadTrackAsync(TrackItem track, string streamUri, bool gaplessPreload = false, CancellationToken ct = default)
     {
@@ -137,7 +149,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
             {
                 try
                 {
-                    var cached = await ResolvePlayableLocalPathAsync(streamUri, track.Format, CancellationToken.None).ConfigureAwait(false);
+                    var cached = await ResolvePlayableLocalPathAsync(track, streamUri, CancellationToken.None).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(cached))
                     {
                         lock (_sync)
@@ -174,7 +186,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
             }
         }
 
-        localPath ??= await ResolvePlayableLocalPathAsync(streamUri, track.Format, loadToken).ConfigureAwait(false);
+        localPath ??= await ResolvePlayableLocalPathAsync(track, streamUri, loadToken).ConfigureAwait(false);
         if (loadToken.IsCancellationRequested) return;
 
         if (!string.IsNullOrWhiteSpace(localPath) && File.Exists(localPath))
@@ -214,7 +226,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
         try { old?.Dispose(); } catch { }
     }
 
-    private async Task<string?> ResolvePlayableLocalPathAsync(string streamUri, string? formatHint, CancellationToken ct)
+    private async Task<string?> ResolvePlayableLocalPathAsync(TrackItem track, string streamUri, CancellationToken ct)
     {
         if (File.Exists(streamUri))
         {
@@ -231,7 +243,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
             return null;
         }
 
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(streamUri))).ToLowerInvariant()[..24];
+        var hash = StreamCacheKey(track, streamUri);
         // 通配匹配任意已知音频扩展名（.flac / .mp3 / .m4a / .wav / .ogg），彻底解决 FLAC 缓存未命中重复下载
         var existing = FindCachedAudioByPrefix(_cacheDir, hash);
         if (!string.IsNullOrWhiteSpace(existing))
@@ -239,7 +251,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
             return existing;
         }
 
-        var fallbackExt = GuessAudioExtension(formatHint, streamUri);
+        var fallbackExt = GuessAudioExtension(track.Format, streamUri);
         var destinationWithoutExt = Path.Combine(_cacheDir, hash);
         var savedPath = await _streamDownloader(streamUri, destinationWithoutExt, fallbackExt, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(savedPath) || !File.Exists(savedPath) || ct.IsCancellationRequested)
@@ -249,6 +261,17 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
 
         TrimStreamCache();
         return savedPath;
+    }
+
+    private string StreamCacheKey(TrackItem track, string streamUri)
+    {
+        var mediaOptions = new Uri(streamUri).Query.TrimStart('?').Split('&')
+            .Where(option => option.StartsWith("quality=", StringComparison.OrdinalIgnoreCase) ||
+                             option.StartsWith("codec=", StringComparison.OrdinalIgnoreCase))
+            .Select(option => option.ToLowerInvariant())
+            .OrderBy(option => option, StringComparer.Ordinal);
+        var identity = string.Join('\n', _streamCacheNamespace(), track.Id, track.MediaRevision, string.Join('&', mediaOptions));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant()[..24];
     }
 
     private static string? FindCachedAudioByPrefix(string dir, string prefix)
@@ -349,6 +372,7 @@ public sealed class WindowsMediaAudioEngine : IAudioEngine
             var files = new DirectoryInfo(_cacheDir)
                 .GetFiles()
                 .Where(f => !f.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+                            !f.Name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) &&
                             !f.Name.StartsWith("ai-preview-", StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(f => f.LastWriteTimeUtc)
                 .Skip(24)

@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using TrackFerry.CoreBridge.Models;
-using TrackFerry.Desktop.Services;
 
 namespace TrackFerry.Desktop.ViewModels;
 
@@ -20,37 +19,29 @@ public enum TrackSortColumn
 /// </summary>
 public sealed partial class LibraryViewModel : ObservableObject
 {
-    private readonly AppServices _services = AppServices.Instance;
     private List<TrackItem> _sourceTracks = [];
 
-    [ObservableProperty] private bool _isLoading;
     [ObservableProperty] private string _filterText = string.Empty;
     [ObservableProperty] private TrackSortColumn _sortColumn = TrackSortColumn.Default;
     [ObservableProperty] private bool _sortDescending;
 
     public ObservableCollection<TrackItem> DisplayedTracks { get; } = [];
 
-    public async Task LoadLibraryAsync(bool favoritesOnly = false, CancellationToken ct = default)
-    {
-        IsLoading = true;
-        try
-        {
-            var items = favoritesOnly
-                ? await _services.ActiveRepository.GetFavoriteTracksAsync(ct)
-                : await _services.ActiveRepository.GetLibraryTracksAsync(ct);
-            _sourceTracks = items.ToList();
-            ApplySortAndFilter();
-        }
-        finally
-        {
-            IsLoading = false;
-        }
-    }
-
     public void LoadExplicitTracks(IReadOnlyList<TrackItem> tracks)
     {
         _sourceTracks = tracks.ToList();
         ApplySortAndFilter();
+    }
+
+    public void AppendTracks(IReadOnlyList<TrackItem> tracks)
+    {
+        _sourceTracks.AddRange(tracks);
+        if (SortColumn != TrackSortColumn.Default || !string.IsNullOrEmpty(FilterText))
+        {
+            ApplySortAndFilter();
+            return;
+        }
+        foreach (var track in tracks) DisplayedTracks.Add(track);
     }
 
     public void ToggleSort(TrackSortColumn column)

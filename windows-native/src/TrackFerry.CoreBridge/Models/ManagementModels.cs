@@ -637,7 +637,29 @@ public sealed record FundingInfo(
     string Updated,
     string? Note,
     string From,
-    IReadOnlyList<PartnerRecord> Partners);
+    IReadOnlyList<PartnerRecord> Partners,
+    IReadOnlyList<FundingGoal>? Goals = null);
+
+/// <summary>
+/// 赞赏的一档目标（金额单位：元）。改过的目标带 Was（原定金额，划掉显示）和 Why（为什么改）。
+/// </summary>
+public sealed record FundingGoal(
+    double At,
+    string Title,
+    string? Detail,
+    double Was = 0,
+    string? Why = null);
+
+/// <summary>和 funding/funding.go 的 Builtin() 一致：服务端从没读到过进度时显示的档位。</summary>
+public static class FundingGoals
+{
+    public static readonly IReadOnlyList<FundingGoal> Builtin = new[]
+    {
+        new FundingGoal(500, "安卓 + Windows 原生端", "原生播放、通知栏和锁屏控制、后台不掉线；Windows 桌面端同步开工"),
+        new FundingGoal(3000, "iOS + Mac 原生端", "原生播放、锁屏与灵动岛；Mac 桌面端同步开工", 1000,
+            "原定 ¥1,000 是做安卓前拍脑袋定的。真做起来：苹果年费、测试真机、四端一起维护，咖啡和头发都在超支。只好厚着脸皮改一改，见谅～"),
+    };
+}
 
 /// <summary>
 /// 统一操作结果反馈。

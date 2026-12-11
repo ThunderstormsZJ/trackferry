@@ -101,7 +101,8 @@ public sealed record TrackItem(
     string PinyinInitials,
     int TrackNumber = 1,
     int Year = 2025,
-    double ReplayGainDb = 0.0
+    double ReplayGainDb = 0.0,
+    string MediaRevision = ""
 )
 {
     /// <summary>

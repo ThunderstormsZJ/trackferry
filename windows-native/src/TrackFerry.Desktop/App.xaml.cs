@@ -37,6 +37,18 @@ public partial class App : Application
     {
         try
         {
+            if (!TrackFerry.CoreBridge.Native.TfCoreNative.HasCompatiblePolicyContract)
+            {
+                var errorWindow = new Window { Title = "TrackFerry" };
+                errorWindow.Content = new Microsoft.UI.Xaml.Controls.TextBlock
+                {
+                    Text = "TrackFerry 核心组件无法加载，请重新安装完整安装包。",
+                    Margin = new Thickness(24),
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                errorWindow.Activate();
+                return;
+            }
             // T10：单实例注册与 JumpList 参数重定向，避免点击任务栏 JumpList 重复新开窗口
             var mainInstance = AppInstance.FindOrRegisterForKey("TrackFerry.Desktop.Main");
             if (!mainInstance.IsCurrent)
@@ -71,6 +83,8 @@ public partial class App : Application
                 _mainWindow.ShowToast("服务器暂不可达，已保持离线状态并在后台尝试重连");
             }
 
+            var updated = Environment.GetCommandLineArgs().Any(arg => string.Equals(arg, "/updated", StringComparison.OrdinalIgnoreCase));
+            await _mainWindow.RestoreNativeUpdateAsync(updated);
             await HandleActionArgumentsAsync(cmdLine);
         }
         catch (Exception ex)

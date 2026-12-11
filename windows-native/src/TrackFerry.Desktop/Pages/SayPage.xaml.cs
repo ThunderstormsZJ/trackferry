@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using Windows.System;
@@ -45,7 +46,10 @@ public sealed partial class SayPage : Page
 
     private async Task InitAsync()
     {
-        var tracks = await _services.ActiveRepository.GetLibraryTracksAsync();
+        var repository = _services.ActiveRepository;
+        var tracks = repository is CoreMusicRepository core
+            ? (await core.GetLibraryPageAsync(null, 2)).Rows
+            : await repository.GetLibraryTracksAsync();
         var first = tracks.FirstOrDefault();
         var second = tracks.Skip(1).FirstOrDefault() ?? first;
         if (first is not null)

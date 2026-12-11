@@ -2,9 +2,10 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using TrackFerry.Desktop.Services;
 using Windows.System;
-using Windows.UI;
+using global::Windows.UI;
 
 namespace TrackFerry.Desktop.Pages;
 
@@ -36,12 +37,16 @@ public sealed partial class PartnersPage : Page
     private readonly AppServices _services = AppServices.Instance;
     private readonly List<Mate> _mates = new();
     private bool _sortByAmount = true;
+    private IReadOnlyList<TrackFerry.CoreBridge.Models.FundingGoal> _goals = Array.Empty<TrackFerry.CoreBridge.Models.FundingGoal>();
+    private int _raisedFen;
+    private Action? _layoutRiver;
     private int _wallPage = 1;
 
     public PartnersPage()
     {
         InitializeComponent();
         BrandFishImage.Source = BrandAssets.Load("brand/fish-mark.png");
+        VoyageRiver.SizeChanged += (_, _) => _layoutRiver?.Invoke();
         WxQrImage.Source = BrandAssets.Load("brand/qr-wx.png");
 
         Loaded += async (_, _) =>
@@ -75,6 +80,8 @@ public sealed partial class PartnersPage : Page
     {
         _mates.Clear();
         var funding = await _services.ApiClient.GetFundingAsync();
+        _goals = funding?.Goals is { Count: > 0 } g ? g : TrackFerry.CoreBridge.Models.FundingGoals.Builtin;
+        _raisedFen = funding?.RaisedFen ?? 0;
         if (funding is null || funding.Partners.Count == 0)
         {
             StatRaisedText.Text = funding is not null ? FormatFen(funding.RaisedFen) : "—";
@@ -107,7 +114,8 @@ public sealed partial class PartnersPage : Page
                 BadgeColor: AvatarColors[Math.Abs(s.Id) % AvatarColors.Length]));
         }
 
-        StatRaisedText.Text = FormatFen(funding.RaisedFen > 0 ? funding.RaisedFen : _mates.Sum(m => m.AmountFen));
+        if (_raisedFen <= 0) _raisedFen = _mates.Sum(m => m.AmountFen);
+        StatRaisedText.Text = FormatFen(_raisedFen);
         StatCountText.Text = (funding.Backers > 0 ? funding.Backers : _mates.Count).ToString();
         StatUpdatedText.Text = !string.IsNullOrWhiteSpace(funding.Updated)
             ? funding.Updated
@@ -141,8 +149,166 @@ public sealed partial class PartnersPage : Page
 
     private void RenderAll()
     {
+        RenderVoyage();
         RenderPodium();
         RenderWall();
+    }
+
+    /// <summary>
+    /// 「下一程」：一条金色航线从左往右，走到已攒的位置；每一档是一个码头，到了就点亮。
+    /// 下面每档一张卡，改过金额的档位把原定金额划掉，后面跟一句为什么。
+    /// </summary>
+    private void RenderVoyage()
+    {
+        var p = _services.ThemeManager.CurrentPalette;
+        VoyageSection.Visibility = _goals.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_goals.Count == 0) return;
+        var raised = _raisedFen / 100.0;
+        var top = Math.Max(1, _goals[^1].At);
+        var next = _goals.FirstOrDefault(g => g.At > raised);
+        VoyageLead.Text = next is null
+            ? $"已经攒下 {FormatFen(_raisedFen)}，所有档位都解锁了，谢谢每一位同路人。"
+            : $"已经攒下 {FormatFen(_raisedFen)}，离「{next.Title}」还差 {FormatFen((int)Math.Round((next.At - raised) * 100))}。第一档已经攒满，谢谢每一位同路人。";
+
+        static Color A(Color c, byte a) => Color.FromArgb(a, c.R, c.G, c.B);
+        string Yuan(double v) => FormatFen((int)Math.Round(v * 100));
+
+        // 航线：底轨 + 金色已走段 + 码头
+        VoyageRiver.Children.Clear();
+        var canvas = new Canvas { Height = 64 };
+        VoyageRiver.Children.Add(canvas);
+        void Layout()
+        {
+            canvas.Children.Clear();
+            var w = VoyageRiver.ActualWidth;
+            if (w <= 0) return;
+            const double railY = 18, railH = 6, inset = 12;
+            var span = w - inset * 2;
+            var rail = new Border { Width = span, Height = railH, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(A(p.Ink, 0x14)) };
+            Canvas.SetLeft(rail, inset); Canvas.SetTop(rail, railY);
+            canvas.Children.Add(rail);
+            var frac = Math.Clamp(raised / top, 0.02, 1);
+            var done = new Border
+            {
+                Width = span * frac,
+                Height = railH,
+                CornerRadius = new CornerRadius(3),
+                Background = new LinearGradientBrush
+                {
+                    StartPoint = new global::Windows.Foundation.Point(0, 0),
+                    EndPoint = new global::Windows.Foundation.Point(1, 0),
+                    GradientStops =
+                    {
+                        new GradientStop { Color = A(p.Stone, 0x55), Offset = 0 },
+                        new GradientStop { Color = p.Stone, Offset = 1 },
+                    },
+                },
+            };
+            Canvas.SetLeft(done, inset); Canvas.SetTop(done, railY);
+            canvas.Children.Add(done);
+            // 小鱼游到已攒的位置
+            var fish = new Image { Source = BrandAssets.Load("brand/fish-mark.png"), Width = 34, Height = 34 };
+            Canvas.SetLeft(fish, inset + span * frac - 17); Canvas.SetTop(fish, railY - 30);
+            canvas.Children.Add(fish);
+
+            for (var i = 0; i < _goals.Count; i++)
+            {
+                var g = _goals[i];
+                var reached = raised >= g.At;
+                var x = inset + span * (g.At / top);
+                var dot = new Ellipse
+                {
+                    Width = 16,
+                    Height = 16,
+                    Fill = new SolidColorBrush(reached ? p.Stone : p.Elevated),
+                    Stroke = new SolidColorBrush(reached ? p.Stone : (g == next ? p.Stone : p.Line)),
+                    StrokeThickness = 2,
+                };
+                Canvas.SetLeft(dot, x - 8); Canvas.SetTop(dot, railY + railH / 2 - 8);
+                canvas.Children.Add(dot);
+
+                var label = new TextBlock { FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(reached ? p.Stone : p.Ink2) };
+                if (g.Was > 0)
+                {
+                    label.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+                    {
+                        Text = Yuan(g.Was),
+                        TextDecorations = global::Windows.UI.Text.TextDecorations.Strikethrough,
+                        Foreground = new SolidColorBrush(p.Ink3),
+                    });
+                    label.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = " " });
+                }
+                label.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = Yuan(g.At) });
+                label.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                var lw = label.DesiredSize.Width;
+                Canvas.SetLeft(label, Math.Clamp(x - lw / 2, 0, w - lw)); Canvas.SetTop(label, railY + 18);
+                canvas.Children.Add(label);
+            }
+        }
+        _layoutRiver = Layout;
+        Layout();
+
+        // 档位卡片
+        VoyageGoals.Children.Clear();
+        VoyageGoals.ColumnDefinitions.Clear();
+        for (var i = 0; i < _goals.Count; i++)
+        {
+            var g = _goals[i];
+            var reached = raised >= g.At;
+            var doing = !reached && g == next;
+            VoyageGoals.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var body = new StackPanel { Spacing = 6 };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            head.Children.Add(new TextBlock { Text = (i + 1).ToString("00"), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(reached || doing ? p.Stone : p.Ink3), VerticalAlignment = VerticalAlignment.Center });
+            head.Children.Add(new TextBlock { Text = g.Title, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+            body.Children.Add(head);
+            if (!string.IsNullOrWhiteSpace(g.Detail))
+            {
+                body.Children.Add(new TextBlock { Text = g.Detail, FontSize = 12.5, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(p.Ink3) });
+            }
+            if (g.Was > 0)
+            {
+                // 改过的目标：像在便签上改的——划掉的原金额打头，后面一句为什么
+                var note = new TextBlock { FontSize = 12.5, LineHeight = 19, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(p.Ink2) };
+                note.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+                {
+                    Text = Yuan(g.Was),
+                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                    TextDecorations = global::Windows.UI.Text.TextDecorations.Strikethrough,
+                    Foreground = new SolidColorBrush(p.Ink3),
+                });
+                note.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "  →  " + Yuan(g.At), FontWeight = Microsoft.UI.Text.FontWeights.Bold, Foreground = new SolidColorBrush(p.Stone) });
+                if (!string.IsNullOrWhiteSpace(g.Why))
+                {
+                    note.Inlines.Add(new Microsoft.UI.Xaml.Documents.LineBreak());
+                    note.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = g.Why });
+                }
+                body.Children.Add(new Border { Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(12, 9, 12, 9), CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(A(p.Ink, 0x0C)), Child = note });
+            }
+            var status = reached ? "已解锁" : doing ? $"还差 {FormatFen((int)Math.Round((g.At - raised) * 100))}" : $"{Yuan(g.At)} 开启";
+            body.Children.Add(new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 6, 0, 0),
+                Padding = new Thickness(10, 3, 10, 3),
+                CornerRadius = new CornerRadius(10),
+                Background = new SolidColorBrush(reached ? p.Ok : doing ? p.Stone : A(p.Ink, 0x10)),
+                Child = new TextBlock { Text = status, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(reached || doing ? p.Bg : p.Ink2) },
+            });
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(18),
+                Padding = new Thickness(20, 18, 20, 18),
+                Background = new SolidColorBrush(doing ? A(p.Stone, 0x14) : p.Elevated),
+                BorderBrush = new SolidColorBrush(doing ? A(p.Stone, 0x66) : p.Line),
+                BorderThickness = new Thickness(1),
+                Child = body,
+            };
+            Grid.SetColumn(card, i);
+            VoyageGoals.Children.Add(card);
+        }
     }
 
     private void RenderPodium()

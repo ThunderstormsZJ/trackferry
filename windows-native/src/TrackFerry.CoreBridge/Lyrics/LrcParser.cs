@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.CoreBridge.Native;
 
 namespace TrackFerry.CoreBridge.Lyrics;
 
@@ -9,6 +11,8 @@ namespace TrackFerry.CoreBridge.Lyrics;
 /// </summary>
 public static partial class LrcParser
 {
+    private static bool _native = TfCoreNative.IsAvailable;
+
     [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled)]
     private static partial Regex LineTimeRegex();
 
@@ -31,6 +35,16 @@ public static partial class LrcParser
         if (isInstrumental || string.IsNullOrWhiteSpace(rawLrc))
         {
             return new LyricDocument(trackId, true, false, userOffsetMs, Array.Empty<LyricLine>());
+        }
+
+        if (_native)
+        {
+            try { return ParseNative(trackId, rawLrc, translationLrc, userOffsetMs); }
+            catch (Exception error) when (error is EntryPointNotFoundException or DllNotFoundException or JsonException or InvalidOperationException or KeyNotFoundException or OverflowException)
+            {
+                System.Diagnostics.Trace.TraceWarning("tf-core lyrics bridge failed: {0}", error.GetType().Name);
+                return new LyricDocument(trackId, true, false, userOffsetMs, Array.Empty<LyricLine>());
+            }
         }
 
         var embeddedOffsetMs = 0;
@@ -129,12 +143,39 @@ public static partial class LrcParser
         return new LyricDocument(trackId, false, anyWordTiming, embeddedOffsetMs + userOffsetMs, finalLines);
     }
 
+    private static LyricDocument ParseNative(string trackId, string rawLrc, string? translation, int userOffset)
+    {
+        var request = new { id = trackId, lrc = rawLrc, translation, user_offset = userOffset };
+        var pointer = TfCoreNative.tf_lyrics_parse(JsonSerializer.Serialize(request));
+        using var result = JsonDocument.Parse(TfCoreNative.ConsumeJsonString(pointer));
+        var data = result.RootElement.GetProperty("data");
+        var lines = data.GetProperty("lines").EnumerateArray().Select(line =>
+        {
+            var words = line.GetProperty("words").EnumerateArray().Select(word => new LyricWord(
+                TimeSpan.FromMilliseconds(word.GetProperty("start_ms").GetInt64()),
+                TimeSpan.FromMilliseconds(word.GetProperty("end_ms").GetInt64()),
+                word.GetProperty("text").GetString() ?? "")).ToArray();
+            return new LyricLine(
+                TimeSpan.FromMilliseconds(line.GetProperty("start_ms").GetInt64()),
+                TimeSpan.FromMilliseconds(line.GetProperty("end_ms").GetInt64()),
+                line.GetProperty("text").GetString() ?? "",
+                line.GetProperty("translation").GetString(),
+                words);
+        }).ToList();
+        foreach (var line in data.GetProperty("plain_lines").EnumerateArray())
+            lines.Add(new LyricLine(TimeSpan.FromMilliseconds(-1), TimeSpan.FromMilliseconds(-1),
+                line.GetString() ?? "", null, Array.Empty<LyricWord>()));
+        return new LyricDocument(trackId, data.GetProperty("is_instrumental").GetBoolean(),
+            data.GetProperty("is_word_timed").GetBoolean(),
+            (int)Math.Clamp(data.GetProperty("offset_ms").GetInt64(), int.MinValue, int.MaxValue), lines);
+    }
+
     /// <summary>
     /// 根据当前播放时刻与偏移量二分查找当前激活的歌词行索引（-1 表示尚未开始）。
     /// </summary>
     public static int FindActiveLineIndex(LyricDocument doc, TimeSpan position)
     {
-        if (doc.Lines.Count == 0) return -1;
+        if (doc.Lines.Count == 0 || doc.Lines[0].StartTime < TimeSpan.Zero) return -1;
 
         var adjusted = position + TimeSpan.FromMilliseconds(doc.OffsetMs);
         if (adjusted < doc.Lines[0].StartTime) return -1;

@@ -12,6 +12,7 @@ public sealed class NativeAudioEngine : IAudioEngine
     private readonly SafeTfAudioHandle? _nativeHandle;
     private readonly IAudioEngine _fallback;
     private readonly Func<TrackItem, string, CancellationToken, Task<string?>>? _streamPreparer;
+    private readonly Func<TrackItem, string, (string? CachedPath, string? CachePath, string? Bearer)>? _streamAccess;
     private readonly object _nativeStateLock = new();
     private readonly SemaphoreSlim _nativeLoadGate = new(1, 1);
     private volatile bool _activeOnFallback = true;
@@ -48,10 +49,12 @@ public sealed class NativeAudioEngine : IAudioEngine
 
     public NativeAudioEngine(
         IAudioEngine? fallbackEngine = null,
-        Func<TrackItem, string, CancellationToken, Task<string?>>? streamPreparer = null)
+        Func<TrackItem, string, CancellationToken, Task<string?>>? streamPreparer = null,
+        Func<TrackItem, string, (string? CachedPath, string? CachePath, string? Bearer)>? streamAccess = null)
     {
         _fallback = fallbackEngine ?? new SynthFallbackAudioEngine();
         _streamPreparer = streamPreparer;
+        _streamAccess = streamAccess;
         if (TfAudioNative.IsAvailable)
         {
             var ptr = TfAudioNative.tf_audio_desktop_create();
@@ -150,65 +153,55 @@ public sealed class NativeAudioEngine : IAudioEngine
             }
             else
             {
-                var targetUri = streamUri;
-                var isHttp = streamUri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                             streamUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-
-                // HTTP/HTTPS 音频流先经由长超时流式缓存落盘，再交由 Rust tf-audio-desktop 解码播放，
-                // 从而在真实连服时真正享受 5 段 DSP、声场展宽、WASAPI 独占与实时 FFT 频谱。
-                if (isHttp && _streamPreparer is not null)
+                var replayGain = ReplayGainMode == ReplayGainMode.Off ? 0.0 : track.ReplayGainDb;
+                var nativePreload = (byte)(gaplessPreload ? 1 : 0);
+                if (Uri.TryCreate(streamUri, UriKind.Absolute, out var httpUri) &&
+                    (httpUri.Scheme == Uri.UriSchemeHttp || httpUri.Scheme == Uri.UriSchemeHttps))
                 {
-                    var prepared = await _streamPreparer(track, streamUri, effectiveCt).ConfigureAwait(false);
-                    if (effectiveCt.IsCancellationRequested || (!gaplessPreload && myGen != Volatile.Read(ref _loadGeneration)))
+                    var access = _streamAccess?.Invoke(track, streamUri) ?? default;
+                    if (!string.IsNullOrEmpty(access.CachedPath) &&
+                        await LoadNativeSourceAsync(
+                            () => TfAudioNative.tf_audio_desktop_load_uri(_nativeHandle!, access.CachedPath, replayGain, nativePreload),
+                            myGen, gaplessPreload, effectiveCt).ConfigureAwait(false))
                     {
                         return;
                     }
-                    if (!string.IsNullOrWhiteSpace(prepared) && File.Exists(prepared))
+
+                    if (!IsCurrentLoad(myGen, gaplessPreload, effectiveCt)) return;
+                    using var ready = await Task.Run(
+                        () => PrepareHttpSource(httpUri.AbsoluteUri, access.Bearer, access.CachePath),
+                        CancellationToken.None).ConfigureAwait(false);
+                    if (ready is { IsInvalid: false } &&
+                        await LoadNativeSourceAsync(
+                            () => TfAudioNative.tf_audio_desktop_load_prepared(_nativeHandle!, ready, replayGain, nativePreload),
+                            myGen, gaplessPreload, effectiveCt).ConfigureAwait(false))
                     {
-                        targetUri = prepared;
-                        isHttp = false;
+                        return;
+                    }
+
+                    if (!IsCurrentLoad(myGen, gaplessPreload, effectiveCt)) return;
+                    var prepared = _streamPreparer is null ? null :
+                        await _streamPreparer(track, streamUri, effectiveCt).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(prepared) && File.Exists(prepared) &&
+                        await LoadNativeSourceAsync(
+                            () => TfAudioNative.tf_audio_desktop_load_uri(_nativeHandle!, prepared, replayGain, nativePreload),
+                            myGen, gaplessPreload, effectiveCt).ConfigureAwait(false))
+                    {
+                        return;
                     }
                 }
-
-                if (!isHttp)
+                else if (await LoadNativeSourceAsync(
+                    () => TfAudioNative.tf_audio_desktop_load_uri(_nativeHandle!, streamUri, replayGain, nativePreload),
+                    myGen, gaplessPreload, effectiveCt).ConfigureAwait(false))
                 {
-                    await _nativeLoadGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-                    TfNativeStatus status;
-                    try
-                    {
-                        if (!gaplessPreload && myGen != Volatile.Read(ref _loadGeneration)) return;
-                        var rg = ReplayGainMode == ReplayGainMode.Off ? 0.0 : track.ReplayGainDb;
-                        status = await Task.Run(
-                            () => TfAudioNative.tf_audio_desktop_load_uri(_nativeHandle!, targetUri, rg, (byte)(gaplessPreload ? 1 : 0)),
-                            CancellationToken.None).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        _nativeLoadGate.Release();
-                    }
-
-                    if (!gaplessPreload && myGen != Volatile.Read(ref _loadGeneration)) return;
-                    if (status == TfNativeStatus.Ok)
-                    {
-                        if (!gaplessPreload)
-                        {
-                            _activeOnFallback = false;
-                            lock (_nativeStateLock)
-                            {
-                                _nativeWasPlaying = true;
-                                _nativeTrackEndedRaised = false;
-                            }
-                            await _fallback.StopAsync(effectiveCt).ConfigureAwait(false);
-                        }
-                        return;
-                    }
+                    return;
                 }
             }
         }
 
+        if (!IsCurrentLoad(myGen, gaplessPreload, effectiveCt)) return;
         if (!gaplessPreload)
         {
-            if (myGen != Volatile.Read(ref _loadGeneration)) return;
             _activeOnFallback = true;
             if (IsNativeBackend)
             {
@@ -222,6 +215,57 @@ public sealed class NativeAudioEngine : IAudioEngine
         }
 
         await _fallback.LoadTrackAsync(track, streamUri, gaplessPreload, effectiveCt).ConfigureAwait(false);
+    }
+
+    private SafeTfAudioSourceHandle? PrepareHttpSource(string uri, string? bearer, string? cachePath)
+    {
+        if (_disposed) return null;
+        try
+        {
+            return new SafeTfAudioSourceHandle(
+                TfAudioNative.tf_audio_desktop_prepare_http(_nativeHandle!, uri, bearer, cachePath));
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsCurrentLoad(long generation, bool preload, CancellationToken ct) =>
+        !_disposed && !ct.IsCancellationRequested && (preload || generation == Volatile.Read(ref _loadGeneration));
+
+    private async Task<bool> LoadNativeSourceAsync(
+        Func<TfNativeStatus> load, long generation, bool preload, CancellationToken ct)
+    {
+        if (!IsCurrentLoad(generation, preload, ct)) return false;
+        await _nativeLoadGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        TfNativeStatus status;
+        try
+        {
+            if (!IsCurrentLoad(generation, preload, ct)) return false;
+            status = await Task.Run(load, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _nativeLoadGate.Release();
+        }
+
+        if (!IsCurrentLoad(generation, preload, ct) || status != TfNativeStatus.Ok) return false;
+        if (!preload)
+        {
+            _activeOnFallback = false;
+            lock (_nativeStateLock)
+            {
+                _nativeWasPlaying = true;
+                _nativeTrackEndedRaised = false;
+            }
+            await _fallback.StopAsync(ct).ConfigureAwait(false);
+        }
+        return true;
     }
 
     public async Task PlayAsync(CancellationToken ct = default)
@@ -275,9 +319,10 @@ public sealed class NativeAudioEngine : IAudioEngine
 
     public Task<ulong> SeekAsync(TimeSpan position, CancellationToken ct = default)
     {
-        if (IsNativeActiveForCurrentTrack &&
-            TfAudioNative.tf_audio_desktop_seek(_nativeHandle!, Math.Max(0, position.TotalSeconds), out var gen) == TfNativeStatus.Ok)
+        if (IsNativeActiveForCurrentTrack)
         {
+            var status = TfAudioNative.tf_audio_desktop_seek(_nativeHandle!, Math.Max(0, position.TotalSeconds), out var gen);
+            if (status != TfNativeStatus.Ok) return Task.FromResult(0UL);
             lock (_nativeStateLock)
             {
                 _nativeTrackEndedRaised = false;

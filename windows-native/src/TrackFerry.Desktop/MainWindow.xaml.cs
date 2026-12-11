@@ -44,9 +44,11 @@ public sealed partial class MainWindow : Window
 
         ConfigureWindowChrome();
         _services.AttachMainWindow(this, _hwnd);
+        _services.NativeUpdates.Changed += OnNativeUpdaterChanged;
+        Closed += (_, _) => _services.NativeUpdates.Changed -= OnNativeUpdaterChanged;
 
         // 加载真实品牌小鱼徽标并装配 Windows 11 柔和立体投影
-        BrandFishImage.Source = BrandAssets.FishMark();
+        BrandFishImage.Source = BrandAssets.AppTile();
         ApplyFloatingShadows();
 
         _navButtons["home"] = NavHomeBtn;
@@ -55,7 +57,7 @@ public sealed partial class MainWindow : Window
 
         _services.PlaybackStore.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is "CurrentTrack" or "Queue" or "PlaybackMode")
+            if (e.PropertyName is "CurrentTrack" or "QueueRevision" or "PlaybackMode")
             {
                 DispatcherQueue.TryEnqueue(() =>
                 {
@@ -296,6 +298,8 @@ public sealed partial class MainWindow : Window
     public void ShowLoginGate()
     {
         CloseImmersiveOverlay();
+        NativeUpdateGate.Visibility = Visibility.Collapsed;
+        NativeUpdateReminder.Visibility = Visibility.Collapsed;
         if (LoginGateHost.Visibility == Visibility.Visible) return;
         LoginGateFrame.Navigate(typeof(ConnectionPage), "gate");
         LoginGateHost.Visibility = Visibility.Visible;
@@ -307,11 +311,14 @@ public sealed partial class MainWindow : Window
         LoginGateHost.Visibility = Visibility.Collapsed;
         LoginGateFrame.Content = null;
         NavigateToSection("home");
+        RefreshNativeUpdateSurfaces();
     }
 
     public void NavigateToSection(string tag, object? parameter = null)
     {
+        if (NativeUpdateGate.Visibility == Visibility.Visible) return;
         _currentSection = tag;
+        RefreshNativeUpdateSurfaces();
         EndLoading();
         CloseImmersiveOverlay();
 
@@ -976,12 +983,8 @@ public sealed partial class MainWindow : Window
     private void OnClearUpcomingQueueClick(object sender, RoutedEventArgs e)
     {
         var store = _services.PlaybackStore;
-        var cur = store.CurrentTrack;
-        if (cur is null) return;
-        for (var i = store.Queue.Count - 1; i >= 0; i--)
-        {
-            if (store.Queue[i].Id != cur.Id) store.RemoveQueueItem(i);
-        }
+        if (store.CurrentTrack is null) return;
+        store.RetainCurrentQueueTrack();
         _queueReorderMode = false;
         QueueReorderBtn.Content = "调整顺序";
         RenderQueueDrawer();
@@ -1009,11 +1012,28 @@ public sealed partial class MainWindow : Window
             _ => "列表循环"
         };
         var where = store.ActiveOutputTarget.Kind == OutputTargetKind.LocalDesktop ? "本机" : store.ActiveOutputTarget.Name;
-        QueueCountText.Text = $"{where} · {modeName} · {store.Queue.Count} 首";
+        QueueCountText.Text = $"{where} · {modeName} · {store.QueueTotalCount} 首";
 
         QueueItemsPanel.Children.Clear();
         var cur = store.CurrentTrack;
-        var curIdx = cur is not null ? store.Queue.IndexOf(cur) : -1;
+        var curIdx = store.CurrentQueueIndex;
+        if (store.HasPreviousQueuePage || store.HasNextQueuePage)
+        {
+            var paging = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var previous = new Button { Content = "上一页", IsEnabled = store.HasPreviousQueuePage };
+            var next = new Button { Content = "下一页", IsEnabled = store.HasNextQueuePage };
+            previous.Click += async (_, _) => await store.BrowseQueuePageAsync(-1);
+            next.Click += async (_, _) => await store.BrowseQueuePageAsync(1);
+            paging.Children.Add(previous);
+            paging.Children.Add(next);
+            paging.Children.Add(new TextBlock
+            {
+                Text = $"{store.QueuePageOffset + 1}–{store.QueuePageOffset + store.Queue.Count}",
+                Foreground = new SolidColorBrush(palette.Ink2),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            QueueItemsPanel.Children.Add(paging);
+        }
 
         if (cur is not null)
         {
@@ -1021,7 +1041,7 @@ public sealed partial class MainWindow : Window
             QueueItemsPanel.Children.Add(BuildQueueRow(cur, curIdx, isCurrent: true));
         }
 
-        if (store.Queue.Count > (cur is not null ? 1 : 0))
+        if (store.Queue.Count > (curIdx >= 0 ? 1 : 0))
         {
             QueueItemsPanel.Children.Add(new TextBlock { Text = "接下来", FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink3), Margin = new Thickness(4, 12, 0, 4) });
             for (var i = 0; i < store.Queue.Count; i++)
@@ -1138,6 +1158,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnRootShellKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (NativeUpdateGate.Visibility == Visibility.Visible) return;
         if (FocusManager.GetFocusedElement(RootShell.XamlRoot) is TextBox or AutoSuggestBox or PasswordBox) return;
         if (e.Key == VirtualKey.Space)
         {

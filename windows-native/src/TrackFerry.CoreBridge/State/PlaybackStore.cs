@@ -21,9 +21,8 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
     private readonly IAudioEngine _audioEngine;
     private readonly Func<DateTimeOffset> _utcNowProvider;
-    private readonly Random _random = new();
-    private readonly HashSet<string> _shufflePlayedIds = new();
     private readonly ObservableCollection<TrackItem> _queue = [];
+    private readonly ClientPlaybackQueue? _clientQueue = ClientPlaybackQueue.Open();
 
     private IMusicRepository _repository;
     private NetworkRouteManager _routeManager;
@@ -133,6 +132,16 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
     public void SwitchRepository(IMusicRepository repository, NetworkRouteManager routeManager, ITrackFerryApiClient? apiClient = null)
     {
+        if (!ReferenceEquals(_repository, repository))
+        {
+            Interlocked.Increment(ref _queueRequest);
+            RunOnUi(() =>
+            {
+                if (_libraryQueue is not null) RetainCurrentQueueTrack();
+                _savedLibraryQueue?.Dispose();
+                _savedLibraryQueue = null;
+            });
+        }
         _repository = repository;
         _routeManager = routeManager;
         if (apiClient is not null && !ReferenceEquals(_apiClient, apiClient))
@@ -167,17 +176,15 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
         if (tracks.Count == 0) return;
 
         var copy = tracks.ToList();
-        var safeIndex = Math.Clamp(startIndex, 0, copy.Count - 1);
-        RunOnUi(() =>
+        var safeIndex = QueueRules.Start(copy.Count, startIndex);
+        Interlocked.Increment(ref _queueRequest);
+        await RunOnUiAsync(() =>
         {
-            _queue.Clear();
-            foreach (var t in copy)
-            {
-                _queue.Add(t);
-            }
-            _shufflePlayedIds.Clear();
+            CloseLibraryQueue();
+            ApplyExplicitQueue(copy, safeIndex);
             ActivePlaylistId = sourcePlaylistId;
-        });
+            NotifyQueueChanged();
+        }).ConfigureAwait(false);
 
         await PlayQueueIndexAsync(safeIndex, startPosition, ct).ConfigureAwait(false);
     }
@@ -194,17 +201,16 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
         if (tracks.Count == 0) return;
 
         var copy = tracks.ToList();
-        var safeIndex = Math.Clamp(startIndex, 0, copy.Count - 1);
+        var safeIndex = QueueRules.Start(copy.Count, startIndex);
         var track = copy[safeIndex];
         var myGen = Interlocked.Increment(ref _playRequestGeneration);
+        Interlocked.Increment(ref _queueRequest);
 
-        RunOnUi(() =>
+        await RunOnUiAsync(() =>
         {
-            _queue.Clear();
-            foreach (var t in copy) _queue.Add(t);
-            _shufflePlayedIds.Clear();
+            CloseLibraryQueue();
+            ApplyExplicitQueue(copy, safeIndex);
             ActivePlaylistId = sourcePlaylistId;
-            CurrentQueueIndex = safeIndex;
             CurrentTrack = track;
             DurationSeconds = Math.Max(1.0, track.Duration.TotalSeconds);
             PositionSeconds = 0.0;
@@ -219,7 +225,8 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
             CurrentTrackChanged?.Invoke(this, track);
             PlaybackStateChanged?.Invoke(this, false);
-        });
+            NotifyQueueChanged();
+        }).ConfigureAwait(false);
 
         LyricDocument? lyrics = null;
         try
@@ -243,13 +250,15 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
     /// </summary>
     public void EnqueueNext(TrackItem track)
     {
-        if (_queue.Count == 0)
+        if (_libraryQueue is not null)
         {
-            _queue.Add(track);
+            var index = QueueRules.InsertAfter(_libraryCount, _libraryIndex);
+            EditLibraryQueue(queue => queue.Insert(index, track), _libraryIndex);
             return;
         }
-        var insertAt = Math.Clamp(CurrentQueueIndex + 1, 0, _queue.Count);
+        var insertAt = _clientQueue?.Insert(track, next: true) ?? QueueRules.InsertAfter(_queue.Count, CurrentQueueIndex);
         _queue.Insert(insertAt, track);
+        NotifyQueueChanged();
     }
 
     /// <summary>
@@ -257,7 +266,13 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
     /// </summary>
     public void EnqueueEnd(TrackItem track)
     {
-        _queue.Add(track);
+        if (_libraryQueue is not null)
+        {
+            EditLibraryQueue(queue => queue.Insert(_libraryCount, track), _libraryIndex);
+            return;
+        }
+        _queue.Insert(_clientQueue?.Insert(track, next: false) ?? _queue.Count, track);
+        NotifyQueueChanged();
     }
 
     /// <summary>
@@ -270,50 +285,64 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             return;
         }
 
-        var moving = _queue[oldIndex];
-        _queue.RemoveAt(oldIndex);
-        _queue.Insert(newIndex, moving);
-
-        if (CurrentQueueIndex == oldIndex)
+        if (_libraryQueue is not null)
         {
-            CurrentQueueIndex = newIndex;
+            var from = _libraryOffset + oldIndex;
+            var to = _libraryOffset + newIndex;
+            EditLibraryQueue(queue => queue.Move(from, to), QueueRules.Move(_libraryIndex, from, to));
+            return;
         }
-        else if (oldIndex < CurrentQueueIndex && newIndex >= CurrentQueueIndex)
-        {
-            CurrentQueueIndex--;
-        }
-        else if (oldIndex > CurrentQueueIndex && newIndex <= CurrentQueueIndex)
-        {
-            CurrentQueueIndex++;
-        }
+        var change = _clientQueue?.Move(oldIndex, newIndex);
+        _queue.Move(oldIndex, change?.Position ?? newIndex);
+        CurrentQueueIndex = change?.Current ?? QueueRules.Move(CurrentQueueIndex, oldIndex, newIndex);
+        NotifyQueueChanged();
     }
 
     public void RemoveQueueItem(int index)
     {
         if (index < 0 || index >= _queue.Count) return;
+        if (_libraryQueue is not null)
+        {
+            var absolute = _libraryOffset + index;
+            EditLibraryQueue(queue => queue.Remove(absolute), QueueRules.Remove(_libraryCount, _libraryIndex, absolute));
+            return;
+        }
+        CurrentQueueIndex = _clientQueue?.Remove(index).Current ?? QueueRules.Remove(_queue.Count, CurrentQueueIndex, index);
         _queue.RemoveAt(index);
-        if (index < CurrentQueueIndex)
-        {
-            CurrentQueueIndex--;
-        }
-        else if (index == CurrentQueueIndex)
-        {
-            CurrentQueueIndex = Math.Min(CurrentQueueIndex, _queue.Count - 1);
-        }
+        NotifyQueueChanged();
     }
 
     public async Task PlayQueueIndexAsync(int index, TimeSpan? startPosition = null, CancellationToken ct = default)
     {
-        TrackItem? track = null;
-        List<TrackItem>? queueSnapshot = null;
-        RunOnUi(() =>
+        if (_libraryQueue is not null)
         {
-            if (index < 0 || index >= _queue.Count) return;
-            track = _queue[index];
-            queueSnapshot = _queue.ToList();
-            CurrentQueueIndex = index;
-            _shufflePlayedIds.Add(track.Id);
+            if (index >= 0 && index < _queue.Count)
+                await PlayLibraryIndexAsync(_libraryOffset + index, startPosition, ct).ConfigureAwait(false);
+            return;
+        }
 
+        TrackItem? track = null;
+        IReadOnlyList<TrackItem>? queueSnapshot = null;
+        await RunOnUiAsync(() =>
+        {
+            var selected = _clientQueue?.Select(index) ?? QueueRules.Select(_queue.Count, index);
+            if (selected < 0) return;
+            track = _queue[selected];
+            if (ActiveOutputTarget.Kind != OutputTargetKind.LocalDesktop) queueSnapshot = _queue.ToList();
+            CurrentQueueIndex = selected;
+            NotifyQueueChanged();
+        }).ConfigureAwait(false);
+        if (track is not null) await PlayResolvedTrackAsync(track, queueSnapshot, index, startPosition, ct).ConfigureAwait(false);
+    }
+
+    private async Task PlayResolvedTrackAsync(
+        TrackItem track, IReadOnlyList<TrackItem>? queueSnapshot, int index,
+        TimeSpan? startPosition, CancellationToken ct)
+    {
+        var myGen = Interlocked.Increment(ref _playRequestGeneration);
+        await RunOnUiAsync(() =>
+        {
+            if (myGen != Volatile.Read(ref _playRequestGeneration)) return;
             // 乐观更新界面状态（全部在 UI 线程安全执行）
             CurrentTrack = track;
             DurationSeconds = Math.Max(1.0, track.Duration.TotalSeconds);
@@ -329,11 +358,8 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
             CurrentTrackChanged?.Invoke(this, track);
             PlaybackStateChanged?.Invoke(this, true);
-        });
-
-        if (track is null || queueSnapshot is null) return;
-
-        var myGen = Interlocked.Increment(ref _playRequestGeneration);
+        }).ConfigureAwait(false);
+        if (myGen != Volatile.Read(ref _playRequestGeneration)) return;
 
         // 并发拉取流地址与逐字歌词
         var quality = _routeManager.ResolveEffectiveQuality();
@@ -361,8 +387,8 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             await _repository.HandoffToRemoteAsync(
                 target.Kind,
                 target.Id,
-                queueSnapshot,
-                index,
+                queueSnapshot ?? new[] { track },
+                queueSnapshot is null ? 0 : index,
                 startPosition ?? TimeSpan.Zero,
                 MapModeToApi(PlaybackMode),
                 null,
@@ -414,6 +440,8 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        Interlocked.Increment(ref _queueRequest);
+        Interlocked.Increment(ref _playRequestGeneration);
         _engineStopped = true;
         RunOnUi(() =>
         {
@@ -443,7 +471,9 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
     {
         if (CurrentTrack is null)
         {
-            if (_queue.Count > 0)
+            if (_libraryQueue is not null && _libraryCount > 0)
+                await PlayLibraryIndexAsync(0, null, ct).ConfigureAwait(false);
+            else if (_queue.Count > 0)
             {
                 await PlayQueueIndexAsync(0, null, ct).ConfigureAwait(false);
             }
@@ -454,10 +484,9 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
         var resumePos = PositionSeconds;
         var needReload = targetState && ActiveOutputTarget.Kind == OutputTargetKind.LocalDesktop &&
                          (_engineStopped || _audioEngine.ReadClockSnapshot().DurationSeconds <= 0.1);
-        if (needReload && _queue.Count > 0)
+        if (needReload && QueueTotalCount > 0)
         {
-            var idx = Math.Clamp(CurrentQueueIndex >= 0 ? CurrentQueueIndex : 0, 0, _queue.Count - 1);
-            await PlayQueueIndexAsync(idx, resumePos > 0.2 && resumePos < DurationSeconds - 1.0 ? TimeSpan.FromSeconds(resumePos) : null, ct).ConfigureAwait(false);
+            await ReloadCurrentAsync(resumePos, ct).ConfigureAwait(false);
             return;
         }
 
@@ -475,11 +504,9 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
                 {
                     await _audioEngine.PlayAsync(ct).ConfigureAwait(false);
                     var afterSnap = _audioEngine.ReadClockSnapshot();
-                    if (afterSnap.IsPlaying == 0 && _queue.Count > 0)
+                    if (afterSnap.IsPlaying == 0 && QueueTotalCount > 0)
                     {
-                        // 底层音源已被释放或停止时自动重载当前曲目，防止界面假播放无声无进度
-                        var idx = Math.Clamp(CurrentQueueIndex >= 0 ? CurrentQueueIndex : 0, 0, _queue.Count - 1);
-                        await PlayQueueIndexAsync(idx, resumePos > 0.2 && resumePos < DurationSeconds - 1.0 ? TimeSpan.FromSeconds(resumePos) : null, ct).ConfigureAwait(false);
+                        await ReloadCurrentAsync(resumePos, ct).ConfigureAwait(false);
                     }
                 }
                 else
@@ -510,6 +537,14 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
         }
     }
 
+    private Task ReloadCurrentAsync(double resumePos, CancellationToken ct)
+    {
+        TimeSpan? position = resumePos > 0.2 && resumePos < DurationSeconds - 1.0 ? TimeSpan.FromSeconds(resumePos) : null;
+        return _libraryQueue is null
+            ? PlayQueueIndexAsync(Math.Clamp(CurrentQueueIndex, 0, _queue.Count - 1), position, ct)
+            : PlayLibraryIndexAsync(Math.Clamp(_libraryIndex, 0, _libraryCount - 1), position, ct);
+    }
+
     public async Task NextAsync(CancellationToken ct = default, bool isManual = true)
     {
         if (ActiveOutputTarget.Kind != OutputTargetKind.LocalDesktop && _apiClient is not null)
@@ -521,61 +556,16 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             return;
         }
 
-        if (_queue.Count == 0) return;
-
-        // 仅自然播完时执行单曲循环；用户手动点击「下一首」应跳出单曲循环切到下一首
-        if (!isManual && PlaybackMode == PlaybackMode.RepeatOne && CurrentQueueIndex >= 0)
-        {
-            await PlayQueueIndexAsync(CurrentQueueIndex, TimeSpan.Zero, ct).ConfigureAwait(false);
-            return;
-        }
-
-        int nextIndex;
-        if (PlaybackMode == PlaybackMode.Shuffle)
-        {
-            var candidates = new List<int>();
-            for (var i = 0; i < _queue.Count; i++)
-            {
-                if (!_shufflePlayedIds.Contains(_queue[i].Id))
-                {
-                    candidates.Add(i);
-                }
-            }
-            if (candidates.Count == 0)
-            {
-                _shufflePlayedIds.Clear();
-                for (var i = 0; i < _queue.Count; i++)
-                {
-                    if (i != CurrentQueueIndex || _queue.Count == 1) candidates.Add(i);
-                }
-            }
-            nextIndex = candidates[_random.Next(candidates.Count)];
-        }
-        else
-        {
-            nextIndex = CurrentQueueIndex + 1;
-            if (nextIndex >= _queue.Count)
-            {
-                // Sequential 顺序播放到队列末尾即停止；RepeatAll 或 RepeatOne 下用户手动点下一首回绕回第一首
-                if (PlaybackMode == PlaybackMode.RepeatAll || (isManual && PlaybackMode == PlaybackMode.RepeatOne))
-                {
-                    nextIndex = 0;
-                }
-                else
-                {
-                    _engineStopped = true;
-                    await _audioEngine.StopAsync(ct).ConfigureAwait(false);
-                    RunOnUi(() =>
-                    {
-                        IsPlaying = false;
-                        PlaybackStateChanged?.Invoke(this, false);
-                    });
-                    return;
-                }
-            }
-        }
-
-        await PlayQueueIndexAsync(nextIndex, null, ct).ConfigureAwait(false);
+        if (QueueTotalCount == 0) return;
+        var nextIndex = _libraryQueue is null && _clientQueue is not null
+            ? _clientQueue.Navigate(PlaybackMode, previous: false, isManual)
+            : QueueRules.Next(QueueTotalCount, _libraryQueue is null ? CurrentQueueIndex : _libraryIndex,
+                PlaybackMode, isManual, _shuffleSeed);
+        if (nextIndex < 0) await StopAsync(ct).ConfigureAwait(false);
+        else if (_libraryQueue is not null)
+            await PlayLibraryIndexAsync(nextIndex, null, ct, 1, PlaybackMode == PlaybackMode.RepeatAll,
+                PlaybackMode == PlaybackMode.Shuffle ? _shuffleSeed : null).ConfigureAwait(false);
+        else await PlayQueueIndexAsync(nextIndex, null, ct).ConfigureAwait(false);
     }
 
     public async Task PreviousAsync(CancellationToken ct = default)
@@ -589,7 +579,7 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             return;
         }
 
-        if (_queue.Count == 0) return;
+        if (QueueTotalCount == 0) return;
 
         if (DisplayedPositionSeconds > 5.0)
         {
@@ -597,20 +587,16 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             return;
         }
 
-        var prevIndex = CurrentQueueIndex - 1;
-        if (prevIndex < 0) prevIndex = _queue.Count - 1;
-        await PlayQueueIndexAsync(prevIndex, null, ct).ConfigureAwait(false);
+        var prevIndex = _libraryQueue is null && _clientQueue is not null
+            ? _clientQueue.Navigate(PlaybackMode, previous: true, isManual: true)
+            : QueueRules.Previous(QueueTotalCount, _libraryQueue is null ? CurrentQueueIndex : _libraryIndex);
+        if (_libraryQueue is not null) await PlayLibraryIndexAsync(prevIndex, null, ct, -1, true).ConfigureAwait(false);
+        else await PlayQueueIndexAsync(prevIndex, null, ct).ConfigureAwait(false);
     }
 
     public void CyclePlaybackMode()
     {
-        PlaybackMode = PlaybackMode switch
-        {
-            PlaybackMode.Sequential => PlaybackMode.RepeatAll,
-            PlaybackMode.RepeatAll => PlaybackMode.Shuffle,
-            PlaybackMode.Shuffle => PlaybackMode.RepeatOne,
-            _ => PlaybackMode.Sequential,
-        };
+        PlaybackMode = QueueRules.Cycle(PlaybackMode);
     }
 
     /// <summary>
@@ -740,6 +726,15 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             _savedLocalQueueIndex = CurrentQueueIndex;
             _savedLocalPlaying = IsPlaying;
             _savedLocalDuration = DurationSeconds;
+            _savedLibraryQueue?.Dispose();
+            _savedLibraryQueue = _libraryQueue;
+            _savedLibraryOffset = _libraryOffset;
+            _savedLibraryIndex = _libraryIndex;
+            _savedLibraryCount = _libraryCount;
+            _savedShuffleSeed = _shuffleSeed;
+            _libraryQueue = null;
+            CloseLibraryQueue();
+            Interlocked.Increment(ref _queueRequest);
         }
 
         ActiveOutputTarget = target;
@@ -748,14 +743,21 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
             ActiveRemoteSnapshot = null;
             if (!wasLocal && _savedLocalQueue is not null)
             {
-                _queue.Clear();
-                foreach (var t in _savedLocalQueue) _queue.Add(t);
-                CurrentQueueIndex = _savedLocalQueueIndex;
+                CloseLibraryQueue();
+                _libraryQueue = _savedLibraryQueue;
+                _savedLibraryQueue = null;
+                _libraryCount = _savedLibraryCount;
+                _libraryOffset = _savedLibraryOffset;
+                _libraryIndex = _savedLibraryIndex;
+                _shuffleSeed = _savedShuffleSeed;
+                if (_libraryQueue is null) ApplyExplicitQueue(_savedLocalQueue, _savedLocalQueueIndex);
+                else ApplyLibraryPage(new(_libraryCount, _libraryOffset, _savedLocalQueue));
                 CurrentTrack = _savedLocalTrack;
                 IsPlaying = _savedLocalPlaying;
                 DurationSeconds = _savedLocalDuration;
                 CurrentTrackChanged?.Invoke(this, CurrentTrack);
                 PlaybackStateChanged?.Invoke(this, IsPlaying);
+                NotifyQueueChanged();
             }
             StatusBanner = "已切回本机桌面视角";
             SyncFromClock();
@@ -797,12 +799,11 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
 
                 if (snap.Queue.Count > 0)
                 {
-                    _queue.Clear();
-                    foreach (var item in snap.Queue) _queue.Add(item);
                     var matchIdx = snap.Queue.ToList().FindIndex(t =>
                         !string.IsNullOrWhiteSpace(snap.Title) &&
                         string.Equals(t.Title, snap.Title, StringComparison.OrdinalIgnoreCase));
-                    CurrentQueueIndex = matchIdx >= 0 ? matchIdx : 0;
+                    CloseLibraryQueue();
+                    ApplyExplicitQueue(snap.Queue, matchIdx >= 0 ? matchIdx : 0);
                     CurrentTrack = _queue[CurrentQueueIndex];
                     CurrentTrackChanged?.Invoke(this, CurrentTrack);
                 }
@@ -879,8 +880,15 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
         }
 
         await _audioEngine.PauseAsync(ct).ConfigureAwait(false);
-        var queue = _queue.Count > 0 ? (IReadOnlyList<TrackItem>)_queue.ToList() : new[] { CurrentTrack };
+        IReadOnlyList<TrackItem> queue = _queue.Count > 0 ? _queue.ToList() : new[] { CurrentTrack };
         var idx = _queue.Count > 0 ? Math.Clamp(CurrentQueueIndex, 0, _queue.Count - 1) : 0;
+        if (_libraryQueue is { } library && _libraryIndex >= 0)
+        {
+            var current = _libraryIndex;
+            var page = await Task.Run(() => library.Read(current, HandoffPageSize), ct).ConfigureAwait(false);
+            queue = page.Rows.OfType<TrackItem>().ToArray();
+            idx = 0;
+        }
         var ok = await _repository.HandoffToRemoteAsync(
             target.Kind, target.Id, queue, idx, TimeSpan.FromSeconds(DisplayedPositionSeconds),
             MapModeToApi(PlaybackMode), null, ActivePlaylistId, ct).ConfigureAwait(false);
@@ -1050,42 +1058,45 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
     private async Task AdvanceBackgroundLocalTrackAsync(CancellationToken ct)
     {
         var localQueue = _savedLocalQueue;
-        if (localQueue is null || localQueue.Count == 0)
+        var library = _savedLibraryQueue;
+        var count = library is null ? localQueue?.Count ?? 0 : _savedLibraryCount;
+        var current = library is null ? _savedLocalQueueIndex : _savedLibraryIndex;
+        var nextIdx = QueueRules.Next(count, current, PlaybackMode, false, _savedShuffleSeed);
+        if (nextIdx < 0)
         {
             await _audioEngine.StopAsync(ct).ConfigureAwait(false);
             _savedLocalPlaying = false;
             return;
         }
 
-        int nextIdx;
-        if (PlaybackMode == PlaybackMode.RepeatOne)
+        TrackItem? nextTrack = null;
+        if (library is not null)
         {
-            nextIdx = Math.Clamp(_savedLocalQueueIndex, 0, localQueue.Count - 1);
-        }
-        else if (PlaybackMode == PlaybackMode.Shuffle)
-        {
-            nextIdx = localQueue.Count == 1 ? 0 : _random.Next(localQueue.Count);
-        }
-        else
-        {
-            nextIdx = _savedLocalQueueIndex + 1;
-            if (nextIdx >= localQueue.Count)
+            var mode = PlaybackMode;
+            var selection = await Task.Run(() => library.Select(nextIdx, QueuePageSize, 1,
+                mode == PlaybackMode.RepeatAll, mode == PlaybackMode.Shuffle ? _savedShuffleSeed : null), ct).ConfigureAwait(false);
+            if (!ReferenceEquals(library, _savedLibraryQueue)) return;
+            if (selection is not null)
             {
-                if (PlaybackMode == PlaybackMode.RepeatAll)
-                {
-                    nextIdx = 0;
-                }
-                else
-                {
-                    await _audioEngine.StopAsync(ct).ConfigureAwait(false);
-                    _savedLocalPlaying = false;
-                    return;
-                }
+                nextTrack = selection.Track;
+                _savedLocalQueue = selection.Page.Rows.Select(track => track ?? UnavailableTrack).ToList();
+                _savedLibraryOffset = selection.Page.Offset;
+                _savedLibraryIndex = selection.Index;
+                _savedLocalQueueIndex = selection.Index - selection.Page.Offset;
             }
         }
+        else if (localQueue is not null)
+        {
+            nextTrack = localQueue[nextIdx];
+            _savedLocalQueueIndex = nextIdx;
+        }
+        if (nextTrack is null)
+        {
+            await _audioEngine.StopAsync(ct).ConfigureAwait(false);
+            _savedLocalPlaying = false;
+            return;
+        }
 
-        var nextTrack = localQueue[nextIdx];
-        _savedLocalQueueIndex = nextIdx;
         _savedLocalTrack = nextTrack;
         _savedLocalDuration = nextTrack.Duration.TotalSeconds;
         _savedLocalPlaying = true;
@@ -1099,6 +1110,10 @@ public sealed partial class PlaybackStore : ObservableObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _clientQueue?.Dispose();
+        CloseLibraryQueue();
+        _savedLibraryQueue?.Dispose();
+        _savedLibraryQueue = null;
         _audioEngine.TrackEnded -= OnAudioEngineTrackEnded;
         if (_apiClient is not null) _apiClient.LiveFlowReceived -= OnLiveFlowReceived;
     }

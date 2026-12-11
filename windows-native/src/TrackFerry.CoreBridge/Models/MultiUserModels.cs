@@ -1,3 +1,5 @@
+using TrackFerry.CoreBridge.Native;
+
 namespace TrackFerry.CoreBridge.Models;
 
 /// <summary>
@@ -23,9 +25,9 @@ public sealed record ClientCanInfo(
     string ManageLists
 )
 {
-    public bool CanManageAnyAlarm => AllAlarmDevices || AlarmDevices.Count > 0;
+    public bool CanManageAnyAlarm => ClientPolicy.AlarmAccess(AllAlarmDevices, AlarmDevices, null);
     public bool CanManageSpeakerAlarm(string deviceId) =>
-        AllAlarmDevices || AlarmDevices.Any(d => string.Equals(d, deviceId, StringComparison.Ordinal));
+        ClientPolicy.AlarmAccess(AllAlarmDevices, AlarmDevices, deviceId);
 }
 
 /// <summary>

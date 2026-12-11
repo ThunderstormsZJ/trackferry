@@ -11,7 +11,7 @@ namespace TrackFerry.CoreBridge.Data;
 /// 1:1 对齐 internal/api 与 web/src/api.ts：Cookie 会话、写操作统一携带 X-Requested-With: trackferry、支持 Bearer Token，并监听 /api/live 实时 SSE。
 /// 绝不混用沙盒假数据。
 /// </summary>
-public sealed class HttpTrackFerryApiClient : ITrackFerryApiClient
+public sealed partial class HttpTrackFerryApiClient : ITrackFerryApiClient
 {
     private readonly CookieContainer _cookies = new();
     private readonly HttpClient _http;
@@ -1180,7 +1180,7 @@ public sealed class HttpTrackFerryApiClient : ITrackFerryApiClient
             {
                 try
                 {
-                    var (req, sentToken) = CreateRequest(HttpMethod.Get, Url("/api/live"));
+                    var (req, sentToken) = CreateRequest(HttpMethod.Get, Url($"/api/client/v1/live?{NativeUpdateTarget}"));
                     using var _req = req;
                     req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
                     using var resp = await _sseHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
@@ -1236,6 +1236,11 @@ public sealed class HttpTrackFerryApiClient : ITrackFerryApiClient
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+            if (eventName == "update")
+            {
+                if (root.Deserialize<NativeUpdateStatus>() is { } status) NativeUpdateReceived?.Invoke(this, status);
+                return;
+            }
             // T4：完整对齐 /api/live 的 hello / flow / pulse 事件格式，去掉不存在的 device_name 门禁
             if (string.Equals(eventName, "pulse", StringComparison.OrdinalIgnoreCase))
             {
@@ -3278,19 +3283,39 @@ public sealed class HttpTrackFerryApiClient : ITrackFerryApiClient
                         GetString(p, "last_at") ?? ""));
                 }
             }
+            var goals = new List<FundingGoal>();
+            if (r.TryGetProperty("goals", out var garr) && garr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var g in garr.EnumerateArray())
+                {
+                    var title = GetString(g, "title");
+                    if (string.IsNullOrWhiteSpace(title)) continue;
+                    goals.Add(new FundingGoal(
+                        Yuan(g, "at"),
+                        title,
+                        GetString(g, "detail"),
+                        Yuan(g, "was"),
+                        GetString(g, "why")));
+                }
+            }
+            // raised 是元（可能带角分），换成分存
             return new FundingInfo(
-                GetInt(r, "raised"),
+                (int)Math.Round(Yuan(r, "raised") * 100),
                 GetInt(r, "backers", partners.Count),
                 GetString(r, "updated") ?? "",
                 GetString(r, "note"),
                 GetString(r, "from") ?? "self",
-                partners);
+                partners,
+                goals);
         }
         catch
         {
             return null;
         }
     }
+
+    private static double Yuan(JsonElement el, string name)
+        => el.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var v) && double.IsFinite(v) && v > 0 ? v : 0;
 
     public async Task<byte[]?> DownloadBytesAsync(string url, CancellationToken ct = default)
     {

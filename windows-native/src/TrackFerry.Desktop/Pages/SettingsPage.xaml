@@ -1343,7 +1343,7 @@
                 </Expander>
 
                 <!-- 运行日志与诊断（真实 /api/logs 筛选与搜索 + 真实 /api/diagnostics 下载） -->
-                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
+                <Expander x:Name="RuntimeLogsExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}">
                     <Expander.Header>
                         <Grid Padding="0,6" ColumnSpacing="16">
                             <Grid.ColumnDefinitions>
@@ -1474,20 +1474,100 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border Width="42" Height="42" CornerRadius="11" Background="{ThemeResource TfBgBrush}" Padding="4">
-                            <Image x:Name="AboutFishImage" Stretch="Uniform" />
-                        </Border>
+                        <Image x:Name="AboutFishImage" Width="42" Height="42" Stretch="Uniform" />
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                             <TextBlock Text="TrackFerry" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
                             <TextBlock x:Name="VersionSummaryText" Text="小爱点歌，曲库优先" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Button Content="同路人" Click="OnOpenPartnersClick" CornerRadius="10" />
-                            <Button x:Name="InstallUpdateBtn" Content="一键安装更新" Click="OnInstallUpdateClick" Visibility="Collapsed" CornerRadius="10" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0" />
-                            <Button Content="检查更新" Click="OnCheckUpdateClick" CornerRadius="10" />
                         </StackPanel>
                     </Grid>
 
+                    <!-- 版本与更新：这台电脑、服务端各一块，版本号做大，状态用一颗点说话 -->
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="版本与更新" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                        <Border Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="6" Padding="7,1" BorderBrush="{ThemeResource TfStoneBrush}" BorderThickness="1" ToolTipService.ToolTip="原生客户端还在公测：可能有不稳定的地方，碰到问题欢迎反馈">
+                            <TextBlock Text="BETA" FontSize="10.5" FontWeight="Bold" CharacterSpacing="80" Foreground="{ThemeResource TfStoneBrush}" />
+                        </Border>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock x:Name="NativeUpdateCheckTime" VerticalAlignment="Center" FontSize="12" Margin="0,0,6,0" Foreground="{ThemeResource TfInk3Brush}" />
+                            <Button Click="OnCheckUpdateClick" CornerRadius="10" Padding="11,6" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource TfInk2Brush}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                                    <TextBlock Text="检查更新" FontSize="12.5" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+
+                        <Border x:Name="NativeAppTile" CornerRadius="16" Padding="18,16" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                            <Grid RowSpacing="12">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Border Width="40" Height="40" CornerRadius="12" Background="{ThemeResource TfWaterTopBrush}">
+                                        <FontIcon Glyph="&#xE7F8;" FontSize="18" Foreground="{ThemeResource TfStoneBrush}" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock Text="这台电脑" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
+                                        <TextBlock x:Name="NativeAppVersionText" FontSize="20" FontWeight="Bold" CharacterSpacing="-10" Foreground="{ThemeResource TfInkBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Grid.Row="1" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                        <Ellipse x:Name="NativeAppDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource TfOkBrush}" />
+                                        <TextBlock x:Name="NativeAppPhaseText" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" x:Name="NativeAppUpdateButton" Content="更新" Click="OnNativeAppUpdateClick" Visibility="Collapsed" CornerRadius="16" Padding="16,6" FontWeight="SemiBold" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0" />
+                                </Grid>
+                            </Grid>
+                        </Border>
+
+                        <Border x:Name="NativeServerTile" Grid.Column="1" CornerRadius="16" Padding="18,16" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                            <Grid RowSpacing="12">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <Border Width="40" Height="40" CornerRadius="12" Background="{ThemeResource TfWaterTopBrush}">
+                                        <FontIcon Glyph="&#xE968;" FontSize="18" Foreground="{ThemeResource TfStoneBrush}" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock Text="服务端" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
+                                        <TextBlock x:Name="NativeServerVersionText" FontSize="20" FontWeight="Bold" CharacterSpacing="-10" Foreground="{ThemeResource TfInkBrush}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Grid.Row="1" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                        <Ellipse x:Name="NativeServerDot" Width="7" Height="7" VerticalAlignment="Center" Fill="{ThemeResource TfOkBrush}" />
+                                        <TextBlock x:Name="NativeServerPhaseText" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" x:Name="InstallUpdateBtn" Content="更新服务端" Click="OnInstallUpdateClick" Visibility="Collapsed" CornerRadius="16" Padding="16,6" FontWeight="SemiBold" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0" />
+                                </Grid>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="-10,0,0,0">
+                        <Button x:Name="NativeUpdateNotesButton" Visibility="Collapsed" Click="OnNativeUpdateNotesClick" CornerRadius="10" Padding="10,6" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource TfStoneBrush}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE7C3;" FontSize="12" />
+                                <TextBlock Text="看看新版本有什么" FontSize="12.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="NativeUpdateLogsButton" Visibility="Collapsed" Click="OnNativeUpdateLogsClick" CornerRadius="10" Padding="10,6" Background="Transparent" BorderThickness="0" Foreground="{ThemeResource TfInk2Brush}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE9D9;" FontSize="12" />
+                                <TextBlock Text="查看运行日志" FontSize="12.5" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                     <TextBlock x:Name="UpdateNotesText" Text="" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextWrapping="Wrap" Visibility="Collapsed" />
                     <TextBlock x:Name="UpdateInstallProgressText" Text="" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TfStoneBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                     <TextBlock x:Name="UpdateUpgradeHintText" Text="" FontSize="11.5" FontFamily="Consolas" Foreground="{ThemeResource TfInk3Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" Visibility="Collapsed" />
@@ -1497,7 +1577,7 @@
                         <ToggleSwitch x:Name="UpdateEarlySwitch" Header="抢先更新（飞牛应用包专属：提前接收测试版本）" OnContent="开启" OffContent="关闭" Toggled="OnUpdateEarlyToggled" />
                     </StackPanel>
 
-                    <Grid ColumnSpacing="10">
+                    <Grid x:Name="UpdateProxyPanel" ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />

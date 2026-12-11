@@ -1,9 +1,15 @@
+using System.Numerics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Shapes;
+using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.CoreBridge.State;
+using TrackFerry.Desktop.Design;
 using TrackFerry.Desktop.Services;
+using global::Windows.UI;
 
 namespace TrackFerry.Desktop.Pages;
 
@@ -14,17 +20,79 @@ public sealed partial class DiscoverHomePage : Page
     private List<TrackItem> _quickPicks = new();
     private IReadOnlyList<AlbumItem> _albums = Array.Empty<AlbumItem>();
     private IReadOnlyList<PlaylistItem> _playlists = Array.Empty<PlaylistItem>();
+    private int _trackCount;
+    private int _albumCount;
+
+    // 主按钮自己的悬停色：页面级的悬停底色是半透明墨色，盖在实心按钮上会把它「洗白」
+    private readonly SolidColorBrush _playHover = new();
+    private readonly SolidColorBrush _playPress = new();
+    private readonly SolidColorBrush _playInk = new();
+    private Storyboard? _heroBars;
 
     public DiscoverHomePage()
     {
         InitializeComponent();
+        HeroPlayButton.Resources["ButtonBackgroundPointerOver"] = _playHover;
+        HeroPlayButton.Resources["ButtonBackgroundPressed"] = _playPress;
+        HeroPlayButton.Resources["ButtonForegroundPointerOver"] = _playInk;
+        HeroPlayButton.Resources["ButtonForegroundPressed"] = _playInk;
+        ApplyPaletteBrushes();
         Loaded += async (_, _) => await LoadAsync();
         Unloaded += (_, _) =>
         {
+            _heroBars?.Stop();
             _services.PlaybackStore.PropertyChanged -= OnPlaybackChanged;
             _services.ThemeManager.ThemeChanged -= OnThemeChanged;
             _services.CoreRepository.LibraryChanged -= OnLibraryChanged;
         };
+    }
+
+    private static Color A(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
+    private static SolidColorBrush B(Color c) => new(c);
+
+    /// <summary>页面里所有「从色板派生」的颜色：悬停底色、主卡磨砂、各种小底色。换主题时重跑一遍。</summary>
+    private void ApplyPaletteBrushes()
+    {
+        var p = _services.ThemeManager.CurrentPalette;
+        void Set(string key, Color c)
+        {
+            if (Resources.TryGetValue(key, out var v) && v is SolidColorBrush b) b.Color = c;
+        }
+        Set("ButtonBackgroundPointerOver", A(p.Ink, 0x14));
+        Set("ButtonBackgroundPressed", A(p.Ink, 0x22));
+        Set("ButtonForegroundPointerOver", p.Ink);
+        Set("ButtonForegroundPressed", p.Ink2);
+        _playHover.Color = p.StoneHi;
+        _playPress.Color = p.Stone;
+        _playInk.Color = p.Bg;
+
+        // 封面放大垫底 + 很薄的亚克力：只模糊、几乎不加灰，让封面自己的颜色铺满整张卡；
+        // 再从左往右压一层底色渐变，封面那侧保持鲜艳，文字那侧够清楚
+        HeroFrost.Background = new AcrylicBrush
+        {
+            TintColor = p.Bg,
+            TintOpacity = p.IsDark ? 0.18 : 0.12,
+            TintLuminosityOpacity = p.IsDark ? 0.32 : 0.38,
+            FallbackColor = p.Elevated,
+        };
+        HeroScrim.Background = new LinearGradientBrush
+        {
+            StartPoint = new global::Windows.Foundation.Point(0, 0.5),
+            EndPoint = new global::Windows.Foundation.Point(1, 0.5),
+            GradientStops =
+            {
+                new GradientStop { Color = A(p.Bg, p.IsDark ? (byte)0x10 : (byte)0x08), Offset = 0 },
+                new GradientStop { Color = A(p.Bg, p.IsDark ? (byte)0x70 : (byte)0x8C), Offset = 0.5 },
+                new GradientStop { Color = A(p.Bg, p.IsDark ? (byte)0xA6 : (byte)0xBF), Offset = 1 },
+            },
+        };
+        HeroRim.BorderBrush = B(A(p.Ink, p.IsDark ? (byte)0x1A : (byte)0x14));
+        var glass = B(A(p.Ink, p.IsDark ? (byte)0x1E : (byte)0x12));
+        HeroStageButton.Background = glass;
+        HeroCommentsButton.Background = glass;
+        HeroSpecChip.Background = B(A(p.Ink, 0x12));
+        PlayPicksButton.Background = B(A(p.Stone, 0x1C));
+        DevicesSummaryChip.Background = B(A(p.Ok, 0x22));
     }
 
     /// <summary>后台同步拿到新曲目或歌单：原地重画三条货架，不盖加载层。</summary>
@@ -34,10 +102,9 @@ public sealed partial class DiscoverHomePage : Page
         {
             try
             {
-                _allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
-                _albums = await _services.ActiveRepository.GetAlbumsAsync();
+                await LoadLibraryTilesAsync();
                 _playlists = await _services.ActiveRepository.GetPlaylistsAsync();
-                LibraryPulseText.Text = $"{_allTracks.Count} 首曲目 · {_albums.Count} 张唱片 · {_playlists.Count} 个歌单";
+                UpdateLibraryPulse();
                 SyncHeroCard();
                 RenderQuickPicks(reshuffle: false);
                 RenderAlbumsRail();
@@ -47,10 +114,13 @@ public sealed partial class DiscoverHomePage : Page
         });
     }
 
-    private void OnThemeChanged(object? sender, Design.ThemePreset preset)
+    private void OnThemeChanged(object? sender, ThemePreset preset)
     {
         DispatcherQueue.TryEnqueue(async () =>
         {
+            ApplyPaletteBrushes();
+            UpdateLibraryPulse();
+            SyncHeroCard();
             await RenderHomeDevicesAsync();
             RenderQuickPicks(reshuffle: false);
             RenderAlbumsRail();
@@ -62,16 +132,14 @@ public sealed partial class DiscoverHomePage : Page
     {
         var now = DateTime.Now;
         var days = new[] { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
-        DateTagText.Text = $"{now.Month}月{now.Day}日 · {days[(int)now.DayOfWeek]}";
+        DateTagText.Text = $"{now.Month} 月 {now.Day} 日 · {days[(int)now.DayOfWeek]}";
 
         using (_services.MainWindow?.BeginLoading("正在读取曲库…", _services.MainWindow?.FirstSyncHint()))
         {
-            _allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
-            _albums = await _services.ActiveRepository.GetAlbumsAsync();
-            _playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+            await LoadLibraryTilesAsync();
         }
 
-        LibraryPulseText.Text = $"{_allTracks.Count} 首曲目 · {_albums.Count} 张唱片 · {_playlists.Count} 个歌单";
+        UpdateLibraryPulse();
 
         _services.PlaybackStore.PropertyChanged -= OnPlaybackChanged;
         _services.PlaybackStore.PropertyChanged += OnPlaybackChanged;
@@ -80,20 +148,73 @@ public sealed partial class DiscoverHomePage : Page
         _services.CoreRepository.LibraryChanged -= OnLibraryChanged;
         _services.CoreRepository.LibraryChanged += OnLibraryChanged;
 
+        ApplyPaletteBrushes();
         SyncHeroCard();
-        await RenderHomeDevicesAsync();
         RenderQuickPicks();
         RenderAlbumsRail();
+        _playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        UpdateLibraryPulse();
         RenderPlaylistsRail();
+        await RenderHomeDevicesAsync();
+    }
+
+    private async Task LoadLibraryTilesAsync()
+    {
+        if (_services.ActiveRepository is CoreMusicRepository core)
+        {
+            var preview = await core.GetLibraryPreviewAsync();
+            (_allTracks, _trackCount, _albums, _albumCount) = (preview.Tracks, preview.TrackCount, preview.Albums, preview.AlbumCount);
+        }
+        else
+        {
+            _allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
+            _albums = await _services.ActiveRepository.GetAlbumsAsync();
+            (_trackCount, _albumCount) = (_allTracks.Count, _albums.Count);
+        }
+    }
+
+    /// <summary>刊头右侧的三组大数字：曲目 / 唱片 / 歌单，中间细线隔开。</summary>
+    private void UpdateLibraryPulse()
+    {
+        var p = _services.ThemeManager.CurrentPalette;
+        LibraryPulsePanel.Children.Clear();
+        (int n, string label)[] stats = { (_trackCount, "首曲目"), (_albumCount, "张唱片"), (_playlists.Count, "个歌单") };
+        for (var i = 0; i < stats.Length; i++)
+        {
+            if (i > 0)
+            {
+                LibraryPulsePanel.Children.Add(new Rectangle { Width = 1, Height = 30, Fill = B(p.Line), VerticalAlignment = VerticalAlignment.Center });
+            }
+            var col = new StackPanel { Spacing = 0 };
+            col.Children.Add(new TextBlock
+            {
+                Text = stats[i].n.ToString("N0"),
+                FontSize = 22,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                CharacterSpacing = -10,
+                Foreground = B(p.Ink),
+            });
+            col.Children.Add(new TextBlock { Text = stats[i].label, FontSize = 11.5, Foreground = B(p.Ink3) });
+            LibraryPulsePanel.Children.Add(col);
+        }
+        QuickPickNote.Text = _trackCount > 0 ? $"从 {_trackCount:N0} 首里随手抽的" : "";
     }
 
     private void OnPlaybackChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(PlaybackStore.CurrentTrack) or nameof(PlaybackStore.IsPlaying) or nameof(PlaybackStore.ActiveOutputTarget))
         {
-            DispatcherQueue.TryEnqueue(SyncHeroCard);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                SyncHeroCard();
+                if (e.PropertyName == nameof(PlaybackStore.CurrentTrack)) RenderQuickPicks(reshuffle: false);
+            });
         }
     }
+
+    /// <summary>歌手、专辑缺哪个就省哪个，不留孤零零的「 · 」。</summary>
+    private static string Byline(params string?[] parts) =>
+        string.Join(" · ", parts.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!.Trim()));
 
     private void SyncHeroCard()
     {
@@ -101,14 +222,87 @@ public sealed partial class DiscoverHomePage : Page
         var track = store.CurrentTrack ?? _allTracks.FirstOrDefault();
         if (track is null) return;
 
-        HeroCoverImage.Source = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title);
+        var cover = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title);
+        HeroCoverImage.Source = cover;
+        HeroBackdrop.Background = new ImageBrush
+        {
+            ImageSource = cover,
+            Stretch = Stretch.UniformToFill,
+            RelativeTransform = new ScaleTransform { CenterX = 0.5, CenterY = 0.5, ScaleX = 1.5, ScaleY = 1.5 },
+        };
         HeroTrackTitle.Text = track.Title;
-        HeroTrackMeta.Text = $"{track.ArtistName} · {track.AlbumTitle} · {track.AudioSpecLabel}";
+        var byline = Byline(track.ArtistName, track.AlbumTitle);
+        HeroTrackMeta.Text = byline;
+        HeroTrackMeta.Visibility = byline.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var spec = track.AudioSpecLabel;
+        HeroSpecText.Text = spec;
+        HeroSpecChip.Visibility = string.IsNullOrWhiteSpace(spec) ? Visibility.Collapsed : Visibility.Visible;
         HeroStateLabel.Text = store.IsPlaying
             ? $"正在渡河 · {store.ActiveOutputTarget.Name}"
             : $"准备就绪 · {store.ActiveOutputTarget.Name}";
-        HeroPlayIcon.Glyph = store.IsPlaying ? "\uE769" : "\uE768";
+        HeroPlayIcon.Glyph = store.IsPlaying ? "" : "";
         HeroPlayText.Text = store.IsPlaying ? "暂停" : "继续播放";
+
+        var p = _services.ThemeManager.CurrentPalette;
+        _heroBars?.Stop();
+        _heroBars = LiveBars(HeroLiveBars, p.Stone, store.IsPlaying);
+    }
+
+    /// <summary>三根会跳的小音柱：在放时跟着节奏起伏，停下来就矮矮地趴着。</summary>
+    private static Storyboard? LiveBars(Grid host, Color color, bool playing)
+    {
+        host.Children.Clear();
+        host.ColumnSpacing = 2;
+        host.ColumnDefinitions.Clear();
+        var board = playing ? new Storyboard() : null;
+        double[] periods = { 0.46, 0.62, 0.38 };
+        double[] rest = { 0.45, 0.8, 0.6 };
+        for (var i = 0; i < 3; i++)
+        {
+            host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var scale = new ScaleTransform { ScaleY = playing ? 0.3 : rest[i] * 0.5 };
+            var bar = new Rectangle
+            {
+                Fill = new SolidColorBrush(color),
+                RadiusX = 1.2,
+                RadiusY = 1.2,
+                RenderTransformOrigin = new global::Windows.Foundation.Point(0.5, 1),
+                RenderTransform = scale,
+            };
+            Grid.SetColumn(bar, i);
+            host.Children.Add(bar);
+            if (board is null) continue;
+            var anim = new DoubleAnimation
+            {
+                From = 0.25,
+                To = 1,
+                Duration = TimeSpan.FromSeconds(periods[i]),
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                BeginTime = TimeSpan.FromMilliseconds(i * 90),
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            };
+            Storyboard.SetTarget(anim, scale);
+            Storyboard.SetTargetProperty(anim, "ScaleY");
+            board.Children.Add(anim);
+        }
+        board?.Begin();
+        return board;
+    }
+
+    private Button PillButton(string text, Color ink, Color? fill, bool bold)
+    {
+        return new Button
+        {
+            Content = text,
+            FontSize = 12,
+            Padding = new Thickness(11, 5, 11, 5),
+            CornerRadius = new CornerRadius(9),
+            Background = fill is { } f ? B(f) : B(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Foreground = B(ink),
+            FontWeight = bold ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+        };
     }
 
     private async Task RenderHomeDevicesAsync()
@@ -117,9 +311,25 @@ public sealed partial class DiscoverHomePage : Page
         var speakers = await _services.ApiClient.GetSpeakersAsync();
         var targets = await _services.ActiveRepository.GetOutputTargetsAsync();
         var onlineCount = speakers.Count(s => s.Presence == "online");
-        DevicesSummaryText.Text = $"{onlineCount}/{speakers.Count} 台音箱在线 · 查看与推歌互不干扰";
+        DevicesSummaryText.Text = speakers.Count == 0 ? "暂无音箱" : $"{onlineCount}/{speakers.Count} 在线";
+        DevicesSummaryDot.Fill = B(onlineCount > 0 ? p.Ok : p.Ink3);
+        DevicesSummaryChip.Background = B(A(onlineCount > 0 ? p.Ok : p.Ink, 0x1E));
 
         HomeDevicesStack.Children.Clear();
+        if (speakers.Count == 0)
+        {
+            HomeDevicesStack.Children.Add(new TextBlock
+            {
+                Text = "还没有接入音箱。去「音箱管理」登录小米账号，家里的小爱就会出现在这里。",
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 13,
+                LineHeight = 20,
+                Margin = new Thickness(0, 10, 0, 0),
+                Foreground = B(p.Ink3),
+            });
+            return;
+        }
+
         foreach (var spk in speakers.Take(3))
         {
             var s = spk;
@@ -127,79 +337,81 @@ public sealed partial class DiscoverHomePage : Page
                 ?? targets.FirstOrDefault(t => string.Equals(t.Name, s.Name, StringComparison.OrdinalIgnoreCase))
                 ?? new OutputTarget(s.DeviceId, s.Name, OutputTargetKind.XiaoAiSpeaker, s.Model, s.Presence == "online", true, s.CurrentTrackTitle);
             var isOnline = s.Presence == "online";
+            var playing = isOnline && s.IsPlaying && !string.IsNullOrWhiteSpace(s.CurrentTrackTitle);
 
-            var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 8, 10, 8) };
+            var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(8, 9, 8, 9), MinHeight = 58 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            row.Children.Add(new Border
+            var tile = new Grid { Width = 40, Height = 40 };
+            tile.Children.Add(new Border
             {
-                Width = 34,
-                Height = 34,
-                CornerRadius = new CornerRadius(9),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Opacity = isOnline ? 1 : 0.45,
                 Child = new Image
                 {
                     Source = string.IsNullOrWhiteSpace(s.CurrentTrackTitle)
                         ? BrandAssets.SourceIcon("xiaomi")
                         : BrandAssets.CoverFor(null, s.CurrentTrackTitle),
-                    Stretch = Stretch.UniformToFill
-                }
+                    Stretch = Stretch.UniformToFill,
+                },
             });
+            // 右下角的在线圆点，描一圈面板底色，像贴在头像上
+            tile.Children.Add(new Ellipse
+            {
+                Width = 11,
+                Height = 11,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, -2, -2),
+                Fill = B(isOnline ? p.Ok : p.Ink3),
+                Stroke = B(p.Elevated),
+                StrokeThickness = 2,
+            });
+            row.Children.Add(tile);
 
-            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
             meta.Children.Add(new TextBlock
             {
                 Text = s.Name,
-                FontSize = 13,
+                FontSize = 14,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(p.Ink),
-                TextTrimming = TextTrimming.CharacterEllipsis
+                Foreground = B(p.Ink),
+                TextTrimming = TextTrimming.CharacterEllipsis,
             });
-            meta.Children.Add(new TextBlock
+            var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            if (playing)
+            {
+                var bars = new Grid { Width = 10, Height = 9, VerticalAlignment = VerticalAlignment.Center };
+                LiveBars(bars, p.Stone, true);
+                status.Children.Add(bars);
+            }
+            status.Children.Add(new TextBlock
             {
                 Text = !string.IsNullOrWhiteSpace(s.CurrentTrackTitle)
-                    ? $"{(s.IsPlaying ? "正在播：" : "暂停：")}{s.CurrentTrackTitle}"
-                    : (isOnline ? $"在线 · 音量 {s.Volume}%" : "离线"),
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(p.Ink3),
-                TextTrimming = TextTrimming.CharacterEllipsis
+                    ? $"{(s.IsPlaying ? "在放" : "暂停")} · {s.CurrentTrackTitle}"
+                    : (isOnline ? $"空闲 · 音量 {s.Volume}%" : "离线"),
+                FontSize = 12,
+                Foreground = B(playing ? p.Ink2 : p.Ink3),
+                TextTrimming = TextTrimming.CharacterEllipsis,
             });
+            meta.Children.Add(status);
             Grid.SetColumn(meta, 1);
             row.Children.Add(meta);
 
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-
-            var viewBtn = new Button
-            {
-                Content = "查看",
-                FontSize = 11.5,
-                Padding = new Thickness(9, 4, 9, 4),
-                CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(p.Elevated),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Foreground = new SolidColorBrush(p.Ink)
-            };
-            viewBtn.Click += async (_, _) =>
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            var viewBtn = PillButton("查看", p.Ink2, null, false);
+            async Task ViewDeviceAsync()
             {
                 await _services.PlaybackStore.SelectOutputTargetAsync(target);
                 _services.MainWindow?.ShowToast($"已切换到查看：{target.Name}（未推歌）");
-            };
+            }
+            viewBtn.Click += async (_, _) => await ViewDeviceAsync();
             btns.Children.Add(viewBtn);
 
-            var pushBtn = new Button
-            {
-                Content = "推歌",
-                FontSize = 11.5,
-                Padding = new Thickness(9, 4, 9, 4),
-                CornerRadius = new CornerRadius(8),
-                Background = new SolidColorBrush(p.Stone),
-                BorderThickness = new Thickness(0),
-                Foreground = new SolidColorBrush(p.Bg)
-            };
+            var pushBtn = PillButton("推歌", p.Stone, A(p.Stone, 0x1C), true);
+            pushBtn.IsEnabled = isOnline;
             pushBtn.Click += async (_, _) =>
             {
                 var cur = _services.PlaybackStore.CurrentTrack ?? _allTracks.FirstOrDefault();
@@ -211,26 +423,22 @@ public sealed partial class DiscoverHomePage : Page
                 }
             };
             btns.Children.Add(pushBtn);
-
             Grid.SetColumn(btns, 2);
             row.Children.Add(btns);
 
-            var deviceCard = new Border
+            var shell = new Border { CornerRadius = new CornerRadius(14), Background = B(Microsoft.UI.Colors.Transparent), Child = row };
+            shell.PointerEntered += (_, _) => shell.Background = B(A(p.Ink, 0x0E));
+            shell.PointerExited += (_, _) => shell.Background = B(Microsoft.UI.Colors.Transparent);
+            shell.Tapped += async (_, args) =>
             {
-                CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(p.Bg),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Child = row
+                for (var node = args.OriginalSource as DependencyObject; node is not null && node != shell;
+                     node = VisualTreeHelper.GetParent(node))
+                {
+                    if (node is Button) return;
+                }
+                await ViewDeviceAsync();
             };
-            deviceCard.PointerEntered += (_, _) => deviceCard.BorderBrush = new SolidColorBrush(p.Stone);
-            deviceCard.PointerExited += (_, _) => deviceCard.BorderBrush = new SolidColorBrush(p.Line);
-            deviceCard.Tapped += async (_, _) =>
-            {
-                await _services.PlaybackStore.SelectOutputTargetAsync(target);
-                _services.MainWindow?.ShowToast($"已切换到查看：{target.Name}（未推歌）");
-            };
-            HomeDevicesStack.Children.Add(deviceCard);
+            HomeDevicesStack.Children.Add(shell);
         }
     }
 
@@ -251,148 +459,231 @@ public sealed partial class DiscoverHomePage : Page
             _quickPicks = _quickPicks.Select(x => map.TryGetValue(x.Id, out var latest) ? latest : x).ToList();
         }
 
+        var current = _services.PlaybackStore.CurrentTrack?.Id;
         for (var i = 0; i < _quickPicks.Count; i++)
         {
             var t = _quickPicks[i];
             var idx = i;
+            var isCurrent = t.Id == current;
 
-            var grid = new Grid { ColumnSpacing = 12, Padding = new Thickness(10, 8, 10, 8) };
+            var grid = new Grid { ColumnSpacing = 14, Padding = new Thickness(10, 8, 8, 8) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            grid.Children.Add(new Border
+            // 序号：悬停时换成播放三角
+            var number = new TextBlock
             {
-                Width = 44,
-                Height = 44,
-                CornerRadius = new CornerRadius(9),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Child = new Image { Source = BrandAssets.CoverFor(t.CoverUri, t.AlbumTitle ?? t.Title, idx), Stretch = Stretch.UniformToFill }
-            });
+                Text = (i + 1).ToString(),
+                FontSize = 13,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = B(isCurrent ? p.Stone : p.Ink3),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var playGlyph = new FontIcon
+            {
+                Glyph = "",
+                FontSize = 12,
+                Foreground = B(p.Stone),
+                Opacity = 0,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var lead = new Grid();
+            lead.Children.Add(number);
+            lead.Children.Add(playGlyph);
+            grid.Children.Add(lead);
 
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-            info.Children.Add(new TextBlock { Text = t.Title, FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = $"{t.ArtistName} · {t.AlbumTitle}", FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
-            Grid.SetColumn(info, 1);
+            var cover = new Border
+            {
+                Width = 48,
+                Height = 48,
+                CornerRadius = new CornerRadius(10),
+                Child = new Image { Source = BrandAssets.CoverFor(t.CoverUri, t.AlbumTitle ?? t.Title, idx), Stretch = Stretch.UniformToFill },
+            };
+            Grid.SetColumn(cover, 1);
+            grid.Children.Add(cover);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 3 };
+            info.Children.Add(new TextBlock
+            {
+                Text = t.Title,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = B(isCurrent ? p.Stone : p.Ink),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            var byline = Byline(t.ArtistName, t.AlbumTitle);
+            if (byline.Length > 0)
+            {
+                info.Children.Add(new TextBlock { Text = byline, FontSize = 12, Foreground = B(p.Ink3), TextTrimming = TextTrimming.CharacterEllipsis });
+            }
+            Grid.SetColumn(info, 2);
             grid.Children.Add(info);
 
-            var dur = new TextBlock { Text = TrackItem.FormatTime(t.Duration), FontSize = 11.5, Foreground = new SolidColorBrush(p.Ink3), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(dur, 2);
+            var dur = new TextBlock
+            {
+                Text = TrackItem.FormatTime(t.Duration),
+                FontSize = 12,
+                FontFamily = (FontFamily)Application.Current.Resources["TfMonoFont"],
+                Foreground = B(p.Ink3),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(dur, 3);
             grid.Children.Add(dur);
 
             var favBtn = new Button
             {
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Background = B(Microsoft.UI.Colors.Transparent),
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(7, 5, 7, 5),
-                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6, 8, 6),
+                CornerRadius = new CornerRadius(9),
                 VerticalAlignment = VerticalAlignment.Center,
+                Opacity = t.IsFavorite ? 1 : 0, // 没收藏的心只在悬停时出现，平时不添噪点
                 Content = new FontIcon
                 {
-                    Glyph = t.IsFavorite ? "\uEB52" : "\uEB51",
+                    Glyph = t.IsFavorite ? "" : "",
                     FontSize = 13,
-                    Foreground = new SolidColorBrush(t.IsFavorite ? p.Heart : p.Ink3)
-                }
+                    Foreground = B(t.IsFavorite ? p.Heart : p.Ink2),
+                },
             };
+            ToolTipService.SetToolTip(favBtn, t.IsFavorite ? "取消收藏" : "收藏");
             favBtn.Click += async (_, _) =>
             {
                 await _services.ActiveRepository.ToggleFavoriteAsync(t.Id);
-                _allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
+                await LoadLibraryTilesAsync();
                 RenderQuickPicks(reshuffle: false);
             };
-            Grid.SetColumn(favBtn, 3);
+            Grid.SetColumn(favBtn, 4);
             grid.Children.Add(favBtn);
 
-            // 使用 Border + 柔和边框高亮，彻底避免 WinUI 默认 Button 悬停闪白
-            var card = new Border
+            var row = new Border
             {
-                CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(p.Elevated),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Child = grid
+                CornerRadius = new CornerRadius(14),
+                Background = B(isCurrent ? A(p.Stone, 0x14) : Microsoft.UI.Colors.Transparent),
+                Child = grid,
             };
-            card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Stone);
-            card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
-            card.Tapped += async (_, _) => await _services.PlaybackStore.PlayQueueAsync(_quickPicks, idx);
+            var rest = row.Background;
+            row.PointerEntered += (_, _) =>
+            {
+                row.Background = B(A(p.Ink, 0x10));
+                number.Opacity = 0;
+                playGlyph.Opacity = 1;
+                favBtn.Opacity = 1;
+            };
+            row.PointerExited += (_, _) =>
+            {
+                row.Background = rest;
+                number.Opacity = 1;
+                playGlyph.Opacity = 0;
+                favBtn.Opacity = t.IsFavorite ? 1 : 0;
+            };
+            row.Tapped += async (_, args) =>
+            {
+                for (var node = args.OriginalSource as DependencyObject; node is not null && node != row;
+                     node = VisualTreeHelper.GetParent(node))
+                {
+                    if (node is Button) return;
+                }
+                await _services.PlaybackStore.PlayQueueAsync(_quickPicks, idx);
+            };
 
-            if (i < 3) QuickPickLeftCol.Children.Add(card);
-            else QuickPickRightCol.Children.Add(card);
+            if (i < 3) QuickPickLeftCol.Children.Add(row);
+            else QuickPickRightCol.Children.Add(row);
         }
     }
 
-    private void OnShuffleQuickPicksClick(object sender, RoutedEventArgs e) => RenderQuickPicks(reshuffle: true);
+    private void OnShuffleQuickPicksClick(object sender, RoutedEventArgs e)
+    {
+        var spin = new DoubleAnimation
+        {
+            From = 0,
+            To = 360,
+            Duration = TimeSpan.FromMilliseconds(520),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(spin, ShuffleSpin);
+        Storyboard.SetTargetProperty(spin, "Angle");
+        var board = new Storyboard();
+        board.Children.Add(spin);
+        board.Begin();
+        RenderQuickPicks(reshuffle: true);
+    }
+
     private void OnOpenStageTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => _services.MainWindow?.OpenImmersiveOverlay("split");
+
+    /// <summary>唱片和歌单共用的封面卡：无框、带投影，悬停时整张浮起。</summary>
+    private FrameworkElement CoverTile(ImageSource? source, string title, string subtitle, Action open)
+    {
+        var p = _services.ThemeManager.CurrentPalette;
+        var art = new Border
+        {
+            Width = 176,
+            Height = 176,
+            CornerRadius = new CornerRadius(16),
+            Background = B(A(p.Ink, 0x0C)),
+            Shadow = (ThemeShadow)Resources["SharedShadow"],
+            Child = new Image { Source = source, Stretch = Stretch.UniformToFill },
+        };
+        var stack = new StackPanel { Width = 176, Spacing = 4 };
+        stack.Children.Add(art);
+        stack.Children.Add(new TextBlock
+        {
+            Text = title,
+            Margin = new Thickness(2, 8, 2, 0),
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = B(p.Ink),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                Margin = new Thickness(2, 0, 2, 0),
+                FontSize = 12.5,
+                Foreground = B(p.Ink3),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+        art.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(240) };
+        art.Translation = new Vector3(0, 0, 10);
+        var hit = new Grid { Background = B(Microsoft.UI.Colors.Transparent), Children = { stack } };
+        hit.PointerEntered += (_, _) => art.Translation = new Vector3(0, -6, 30);
+        hit.PointerExited += (_, _) => art.Translation = new Vector3(0, 0, 10);
+        hit.Tapped += (_, _) => open();
+        return hit;
+    }
 
     private void RenderAlbumsRail()
     {
-        var p = _services.ThemeManager.CurrentPalette;
         AlbumsRail.Children.Clear();
         for (var i = 0; i < _albums.Count; i++)
         {
             var album = _albums[i];
-            var stack = new StackPanel { Width = 172, Spacing = 7 };
-            stack.Children.Add(new Border
-            {
-                Width = 172,
-                Height = 172,
-                CornerRadius = new CornerRadius(16),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Child = new Image { Source = BrandAssets.CoverFor(album.CoverUri, album.Title, i), Stretch = Stretch.UniformToFill }
-            });
-            stack.Children.Add(new TextBlock { Text = album.Title, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-            stack.Children.Add(new TextBlock { Text = album.ArtistName, FontSize = 12, Foreground = new SolidColorBrush(p.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
-
-            var card = new Border
-            {
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(4),
-                BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                BorderThickness = new Thickness(1),
-                Child = stack
-            };
-            card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
-            card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            card.Tapped += (_, _) => Frame.Navigate(typeof(AlbumDetailPage), album);
-            AlbumsRail.Children.Add(card);
+            AlbumsRail.Children.Add(CoverTile(
+                BrandAssets.CoverFor(album.CoverUri, album.Title, i),
+                album.Title,
+                album.ArtistName,
+                () => Frame.Navigate(typeof(AlbumDetailPage), album)));
         }
     }
 
     private void RenderPlaylistsRail()
     {
-        var p = _services.ThemeManager.CurrentPalette;
         PlaylistsRail.Children.Clear();
         for (var i = 0; i < _playlists.Count; i++)
         {
             var pl = _playlists[i];
-            var stack = new StackPanel { Width = 172, Spacing = 7 };
-            stack.Children.Add(new Border
-            {
-                Width = 172,
-                Height = 172,
-                CornerRadius = new CornerRadius(16),
-                BorderBrush = new SolidColorBrush(p.Line),
-                BorderThickness = new Thickness(1),
-                Child = new Image { Source = BrandAssets.CoverFor(pl.CoverUri, pl.Name, i), Stretch = Stretch.UniformToFill }
-            });
-            stack.Children.Add(new TextBlock { Text = pl.Name, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(p.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
-            stack.Children.Add(new TextBlock { Text = $"{pl.TrackIds.Count} 首", FontSize = 12, Foreground = new SolidColorBrush(p.Ink3) });
-
-            var card = new Border
-            {
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(4),
-                BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                BorderThickness = new Thickness(1),
-                Child = stack
-            };
-            card.PointerEntered += (_, _) => card.BorderBrush = new SolidColorBrush(p.Line);
-            card.PointerExited += (_, _) => card.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            card.Tapped += (_, _) => Frame.Navigate(typeof(PlaylistDetailPage), pl);
-            PlaylistsRail.Children.Add(card);
+            PlaylistsRail.Children.Add(CoverTile(
+                BrandAssets.CoverFor(pl.CoverUri, pl.Name, i),
+                pl.Name,
+                $"{pl.TrackIds.Count} 首",
+                () => Frame.Navigate(typeof(PlaylistDetailPage), pl)));
         }
     }
 

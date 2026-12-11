@@ -62,6 +62,7 @@ public sealed class AppServices : IDisposable
     public AudioSpectrumReader SpectrumReader { get; }
     public PlaybackStore PlaybackStore { get; }
     public ThemeManager ThemeManager { get; }
+    internal NativeAppUpdater NativeUpdates { get; } = new();
 
     public SmtcController? Smtc { get; private set; }
     public GlobalHotkeyManager? Hotkeys { get; private set; }
@@ -184,8 +185,15 @@ public sealed class AppServices : IDisposable
         // 启动默认以真实仓储起步，不静默切进演示假数据；演示模式仅由用户主动触发
         ActiveRepository = CoreRepository;
 
-        MediaAudioEngine = new WindowsMediaAudioEngine(DownloadAuthenticatedAudioToFileAsync);
-        AudioEngine = new NativeAudioEngine(MediaAudioEngine, MediaAudioEngine.PrepareLocalPlayableFileAsync);
+        MediaAudioEngine = new WindowsMediaAudioEngine(DownloadAuthenticatedAudioToFileAsync, () => CoreRepository.StreamCacheNamespace);
+        AudioEngine = new NativeAudioEngine(
+            MediaAudioEngine,
+            MediaAudioEngine.PrepareLocalPlayableFileAsync,
+            (track, uri) =>
+            {
+                var cache = MediaAudioEngine.GetRangeCachePaths(track, uri);
+                return (cache.CachedPath, cache.CachePath, CoreRepository.GetStreamBearer(uri));
+            });
         AudioEngine.ApplyEqualizer(EqEnabled, EqGains, EqStereoWidth);
         SpectrumReader = new AudioSpectrumReader(AudioEngine);
         PlaybackStore = new PlaybackStore(AudioEngine, ActiveRepository, RouteManager, ApiClient);
@@ -275,6 +283,7 @@ public sealed class AppServices : IDisposable
             DeviceToken = effectiveToken
         };
 
+        NativeUpdates.Attach(null);
         LiveApiClient?.Dispose();
         LiveApiClient = new HttpTrackFerryApiClient(targetUrl, bearerToken: effectiveToken, fallback: SandboxApiClient);
         LiveApiClient.TokenRevoked += (_, reason) => HandleTokenRevoked(reason);
@@ -287,6 +296,7 @@ public sealed class AppServices : IDisposable
         ActiveRepository = CoreRepository;
         ApiClient = LiveApiClient;
         CurrentMe = await LiveApiClient.GetClientMeAsync();
+        NativeUpdates.Attach(LiveApiClient);
         PlaybackStore.SwitchRepository(ActiveRepository, RouteManager, ApiClient);
         _ = LiveApiClient.StartLiveStreamAsync();
         CoreRepository.RefreshInBackground();
@@ -481,12 +491,13 @@ public sealed class AppServices : IDisposable
         _reconnectLoopCts = null;
     }
 
-    private void HandleTokenRevoked(string reason)
+    internal void HandleTokenRevoked(string reason)
     {
         if (Interlocked.Exchange(ref _handlingTokenRevoked, 1) != 0) return;
 
         StopReconnectLoop();
         LiveApiClient?.StopLiveStream();
+        NativeUpdates.Attach(null);
 
         // 清除失效令牌但完整保留已填的局域网/公网地址，方便用户直接重登
         var saved = LoadSavedServerConfig();
@@ -676,6 +687,7 @@ public sealed class AppServices : IDisposable
         PlaybackStore.Dispose();
         AudioEngine.Dispose();
         CoreRepository.Dispose();
+        NativeUpdates.Dispose();
         LiveApiClient?.Dispose();
     }
 }

@@ -1,8 +1,11 @@
+using System.Collections.ObjectModel;
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 
@@ -16,6 +19,14 @@ public sealed partial class LibraryPage : Page
     private IReadOnlyList<TrackItem> _wallAllTracks = Array.Empty<TrackItem>();
     private IReadOnlyList<AlbumItem> _wallAlbums = Array.Empty<AlbumItem>();
     private List<TrackItem> _wallRandomPicks = new();
+    private readonly ObservableCollection<AlbumItem> _pagedAlbums = new();
+    private readonly ObservableCollection<ArtistItem> _pagedArtists = new();
+    private JsonElement? _albumCursor;
+    private JsonElement? _artistCursor;
+    private int _albumRequest;
+    private int _artistRequest;
+    private bool _albumsLoading;
+    private bool _artistsLoading;
 
     public LibraryPage()
     {
@@ -46,10 +57,10 @@ public sealed partial class LibraryPage : Page
                 switch (_mode)
                 {
                     case "wall": await RenderWallFrontAsync(); break;
-                    case "albums": AlbumsGridView.ItemsSource = await _services.ActiveRepository.GetAlbumsAsync(); break;
-                    case "artists": ArtistsGridView.ItemsSource = await _services.ActiveRepository.GetArtistsAsync(); break;
+                    case "albums": await LoadAlbumsPageAsync(reset: true); break;
+                    case "artists": await LoadArtistsPageAsync(reset: true); break;
                     case "playlists": PlaylistsGridView.ItemsSource = await _services.ActiveRepository.GetPlaylistsAsync(); break;
-                    case "tracks": TrackTable.BindTracks(await _services.ActiveRepository.GetLibraryTracksAsync()); break;
+                    case "tracks": await BindLibraryTracksAsync(); break;
                 }
             }
             catch { }
@@ -133,14 +144,14 @@ public sealed partial class LibraryPage : Page
                 case "albums":
                     PageHeading.Text = "专辑";
                     PageSubHeading.Text = "高解析母带与无损专辑视图";
-                    AlbumsGridView.ItemsSource = await _services.ActiveRepository.GetAlbumsAsync();
+                    await LoadAlbumsPageAsync(reset: true);
                     AlbumsGridView.Visibility = Visibility.Visible;
                     break;
 
                 case "artists":
                     PageHeading.Text = "歌手";
                     PageSubHeading.Text = "音乐人与乐团档案";
-                    ArtistsGridView.ItemsSource = await _services.ActiveRepository.GetArtistsAsync();
+                    await LoadArtistsPageAsync(reset: true);
                     ArtistsGridView.Visibility = Visibility.Visible;
                     break;
 
@@ -161,8 +172,7 @@ public sealed partial class LibraryPage : Page
                 default:
                     PageHeading.Text = "全部曲库";
                     PageSubHeading.Text = "点击列头排序 · 支持多选、右键菜单与直接渡往音箱";
-                    var all = await _services.ActiveRepository.GetLibraryTracksAsync();
-                    TrackTable.BindTracks(all);
+                    await BindLibraryTracksAsync();
                     TrackTable.Visibility = Visibility.Visible;
                     break;
             }
@@ -174,14 +184,23 @@ public sealed partial class LibraryPage : Page
         }
     }
 
+    private async Task BindLibraryTracksAsync()
+    {
+        if (_services.ActiveRepository is CoreMusicRepository core)
+            await TrackTable.BindPagedTracksAsync(core);
+        else
+            TrackTable.BindTracks(await _services.ActiveRepository.GetLibraryTracksAsync());
+    }
+
     private async Task RenderWallFrontAsync()
     {
         var p = _services.ThemeManager.CurrentPalette;
-        var albums = await _services.ActiveRepository.GetAlbumsAsync();
+        var repository = _services.ActiveRepository;
+        var preview = repository is CoreMusicRepository core ? await core.GetLibraryPreviewAsync() :
+            (await repository.GetLibraryTracksAsync(), 0, await repository.GetAlbumsAsync(), 0, await repository.GetArtistsAsync());
+        var (allTracks, _, albums, _, artists) = preview;
         var favs = await _services.ActiveRepository.GetFavoriteTracksAsync();
-        var allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
         var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
-        var artists = await _services.ActiveRepository.GetArtistsAsync();
 
         _wallAlbums = albums;
         _wallAllTracks = allTracks;
@@ -424,6 +443,11 @@ public sealed partial class LibraryPage : Page
 
     private async void OnPlayAllClick(object sender, RoutedEventArgs e)
     {
+        if (_mode != "favorites" && _services.ActiveRepository is CoreMusicRepository core)
+        {
+            await _services.PlaybackStore.PlayLibraryAsync(core);
+            return;
+        }
         var tracks = _mode == "favorites"
             ? await _services.ActiveRepository.GetFavoriteTracksAsync()
             : await _services.ActiveRepository.GetLibraryTracksAsync();
@@ -436,6 +460,8 @@ public sealed partial class LibraryPage : Page
     private void OnAlbumGridContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not AlbumItem album) return;
+        if (_mode == "albums" && _albumCursor is not null && args.ItemIndex >= _pagedAlbums.Count - 12)
+            _ = LoadAlbumsPageAsync(reset: false);
         if (args.ItemContainer?.ContentTemplateRoot is DependencyObject root)
         {
             var img = FindDescendant<Image>(root, "LibAlbumCover");
@@ -446,11 +472,71 @@ public sealed partial class LibraryPage : Page
     private void OnArtistGridContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not ArtistItem artist) return;
+        if (_mode == "artists" && _artistCursor is not null && args.ItemIndex >= _pagedArtists.Count - 12)
+            _ = LoadArtistsPageAsync(reset: false);
         if (args.ItemContainer?.ContentTemplateRoot is DependencyObject root)
         {
             var img = FindDescendant<Image>(root, "LibArtistAvatar");
             if (img is not null) img.Source = BrandAssets.CoverFor(artist.AvatarUri, artist.Name, args.ItemIndex);
         }
+    }
+
+    private async Task LoadAlbumsPageAsync(bool reset)
+    {
+        if (_services.ActiveRepository is not CoreMusicRepository core)
+        {
+            _albumCursor = null;
+            AlbumsGridView.ItemsSource = await _services.ActiveRepository.GetAlbumsAsync();
+            return;
+        }
+        if (!reset && (_albumsLoading || _albumCursor is null)) return;
+        var request = ++_albumRequest;
+        _albumsLoading = true;
+        try
+        {
+            var page = await core.GetAlbumsPageAsync(reset ? null : _albumCursor, 60);
+            if (request != _albumRequest || _mode != "albums") return;
+            if (page.Reset)
+            {
+                await LoadAlbumsPageAsync(reset: true);
+                return;
+            }
+            if (reset) _pagedAlbums.Clear();
+            _albumCursor = page.Next;
+            AlbumsGridView.ItemsSource = _pagedAlbums;
+            foreach (var row in page.Rows) _pagedAlbums.Add(row);
+        }
+        catch (IOException) { }
+        finally { if (request == _albumRequest) _albumsLoading = false; }
+    }
+
+    private async Task LoadArtistsPageAsync(bool reset)
+    {
+        if (_services.ActiveRepository is not CoreMusicRepository core)
+        {
+            _artistCursor = null;
+            ArtistsGridView.ItemsSource = await _services.ActiveRepository.GetArtistsAsync();
+            return;
+        }
+        if (!reset && (_artistsLoading || _artistCursor is null)) return;
+        var request = ++_artistRequest;
+        _artistsLoading = true;
+        try
+        {
+            var page = await core.GetArtistsPageAsync(reset ? null : _artistCursor, 60);
+            if (request != _artistRequest || _mode != "artists") return;
+            if (page.Reset)
+            {
+                await LoadArtistsPageAsync(reset: true);
+                return;
+            }
+            if (reset) _pagedArtists.Clear();
+            _artistCursor = page.Next;
+            ArtistsGridView.ItemsSource = _pagedArtists;
+            foreach (var row in page.Rows) _pagedArtists.Add(row);
+        }
+        catch (IOException) { }
+        finally { if (request == _artistRequest) _artistsLoading = false; }
     }
 
     private void OnPlaylistGridContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)

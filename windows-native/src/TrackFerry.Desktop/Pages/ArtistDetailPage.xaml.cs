@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using TrackFerry.CoreBridge.Data;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 using TrackFerry.CoreBridge.Models;
@@ -9,7 +10,7 @@ namespace TrackFerry.Desktop.Pages;
 public sealed partial class ArtistDetailPage : Page
 {
     private readonly AppServices _services = AppServices.Instance;
-    private List<TrackItem> _tracks = [];
+    private IReadOnlyList<TrackItem> _tracks = [];
 
     public ArtistDetailPage()
     {
@@ -26,24 +27,31 @@ public sealed partial class ArtistDetailPage : Page
             _ => "tf-art-01"
         };
         ArtistItem? artist;
-        IReadOnlyList<AlbumItem> allAlbums;
-        IReadOnlyList<TrackItem> allTracks;
+        IReadOnlyList<AlbumItem> albums;
         using (_services.MainWindow?.BeginLoading("正在读取歌手…"))
         {
-            artist = e.Parameter as ArtistItem ?? await _services.ActiveRepository.GetArtistAsync(artistId);
-            allAlbums = await _services.ActiveRepository.GetAlbumsAsync();
-            allTracks = await _services.ActiveRepository.GetLibraryTracksAsync();
+            var repository = _services.ActiveRepository;
+            artist = e.Parameter as ArtistItem ?? await repository.GetArtistAsync(artistId);
+            if (artist is null) return;
+            if (repository is CoreMusicRepository core)
+            {
+                _tracks = await core.GetArtistTracksAsync(artist.Name);
+                albums = await core.GetAlbumsByIdsAsync(_tracks.Select(track => track.AlbumId));
+            }
+            else
+            {
+                var sandboxTracks = await repository.GetLibraryTracksAsync();
+                _tracks = sandboxTracks.Where(track => track.ArtistId == artist.Id).ToArray();
+                var sandboxAlbums = await repository.GetAlbumsAsync();
+                albums = sandboxAlbums.Where(album => album.ArtistId == artist.Id || album.ArtistName == artist.Name).ToArray();
+            }
         }
 
-        if (artist is not null)
-        {
-            ArtistNameText.Text = artist.Name;
-            ArtistBioText.Text = artist.Bio;
-            ArtistAvatarImage.Source = BrandAssets.CoverFor(artist.AvatarUri, artist.Name);
-            ArtistAlbumsList.ItemsSource = allAlbums.Where(a => a.ArtistId == artist.Id).ToList();
-            _tracks = allTracks.Where(t => t.ArtistId == artist.Id).ToList();
-            ArtistTrackTable.BindTracks(_tracks);
-        }
+        ArtistNameText.Text = artist.Name;
+        ArtistBioText.Text = artist.Bio;
+        ArtistAvatarImage.Source = BrandAssets.CoverFor(artist.AvatarUri, artist.Name);
+        ArtistAlbumsList.ItemsSource = albums;
+        ArtistTrackTable.BindTracks(_tracks);
     }
 
     private async void OnPlayTopClick(object sender, RoutedEventArgs e)

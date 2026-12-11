@@ -47,9 +47,7 @@
                     <!-- 品牌鱼标与折叠按钮 -->
                     <Grid>
                         <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                            <Border Width="30" Height="30" CornerRadius="10" Background="{ThemeResource TfBgBrush}" Padding="2">
-                                <Image x:Name="BrandFishImage" Stretch="Uniform" />
-                            </Border>
+                            <Image x:Name="BrandFishImage" Width="30" Height="30" Stretch="Uniform" />
                             <StackPanel Spacing="0" VerticalAlignment="Center">
                                 <TextBlock Text="TrackFerry" FontSize="14.5" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
                                 <TextBlock Text="曲库渡口" FontSize="10" Foreground="{ThemeResource TfInk3Brush}" />
@@ -378,6 +376,50 @@
                     </Grid>
                 </Border>
             </Grid>
+        </Grid>
+
+        <!-- 新版本提醒：右上角一颗小胶囊，金点 + 一句话 + 一个动作，可以关掉 -->
+        <Border x:Name="NativeUpdateReminder" HorizontalAlignment="Right" VerticalAlignment="Top"
+                Margin="0,46,28,0" Padding="14,5,5,5" CornerRadius="20" Background="{ThemeResource TfElevatedBrush}"
+                BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" Visibility="Collapsed"
+                Translation="0,0,24">
+            <Border.Shadow><ThemeShadow /></Border.Shadow>
+            <Border.Transitions><TransitionCollection><EntranceThemeTransition FromVerticalOffset="-12" /></TransitionCollection></Border.Transitions>
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Grid Width="10" Height="10" VerticalAlignment="Center">
+                    <Ellipse Width="10" Height="10" Fill="{ThemeResource TfStoneBrush}" Opacity="0.3" />
+                    <Ellipse Width="6" Height="6" Fill="{ThemeResource TfStoneBrush}" />
+                </Grid>
+                <TextBlock x:Name="NativeUpdateReminderText" VerticalAlignment="Center" FontSize="13" Foreground="{ThemeResource TfInkBrush}" />
+                <Button x:Name="NativeUpdateReminderAction" Content="更新" Click="OnNativeUpdateReminderClick" CornerRadius="15" Padding="14,4" FontSize="12.5" FontWeight="SemiBold" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0" />
+                <Button Click="OnDismissNativeUpdateReminder" Width="28" Height="28" Padding="0" CornerRadius="14" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="这个版本不再提醒">
+                    <FontIcon Glyph="&#xE711;" FontSize="10" Foreground="{ThemeResource TfInk3Brush}" />
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- 必须更新：整页挡住。一只鱼、一句大白话、两个出口 -->
+        <Grid x:Name="NativeUpdateGate" Visibility="Collapsed" Background="{ThemeResource TfBgBrush}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="0" MaxWidth="440">
+                <Grid Width="148" Height="148" HorizontalAlignment="Center">
+                    <Ellipse Width="146" Height="146" Stroke="{ThemeResource TfLineBrush}" StrokeThickness="1" />
+                    <Ellipse Width="108" Height="108" Stroke="{ThemeResource TfStoneBrush}" StrokeThickness="1.2" Opacity="0.45" />
+                    <Image x:Name="NativeUpdateGateFish" Width="72" Height="72" Stretch="Uniform" />
+                </Grid>
+                <TextBlock Text="渡船换新了" Margin="0,26,0,0" HorizontalAlignment="Center" FontSize="30" FontWeight="Bold" CharacterSpacing="-10" Foreground="{ThemeResource TfInkBrush}" />
+                <TextBlock Margin="0,10,0,0" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" FontSize="14" LineHeight="22" Foreground="{ThemeResource TfInk2Brush}"
+                           Text="这台服务端已经升级，旧版 App 接不上它了。更新一下就能继续听，歌单和播放记录都在服务端，不会丢。" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,30,0,0">
+                    <Button Click="OnRequiredNativeUpdateClick" CornerRadius="22" Padding="26,10" FontSize="14" FontWeight="SemiBold" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE896;" FontSize="14" />
+                            <TextBlock Text="立即更新" />
+                        </StackPanel>
+                    </Button>
+                    <Button Content="换一个服务端" Click="OnChooseDifferentUpdateServerClick" CornerRadius="22" Padding="20,10" FontSize="14" Background="Transparent" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" Foreground="{ThemeResource TfInk2Brush}" />
+                </StackPanel>
+                <TextBlock Text="原生客户端仍在公测（Beta），碰到问题欢迎反馈" Margin="0,22,0,0" HorizontalAlignment="Center" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
+            </StackPanel>
         </Grid>
 
         <!-- 登录界面：没有有效令牌时盖住整个主界面（侧栏、播放条都不出现），登录成功才收起 -->

@@ -12,7 +12,7 @@ namespace TrackFerry.CoreBridge.Data;
 /// - 优先与 Rust tf_core.dll 通信，同时完整实现 /api/client/v1/* 分页同步、双鉴权配对、全量搜索、热评、榜单、输出与接力；
 /// - 真实连服时不再混用沙盒假数据，仅在未连服时提供本地演示仓储兜底。
 /// </summary>
-public sealed class CoreMusicRepository : IMusicRepository, IDisposable
+public sealed partial class CoreMusicRepository : IMusicRepository, IDisposable
 {
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
@@ -110,6 +110,7 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         {
             _lastSyncAt = DateTimeOffset.MinValue;
             _syncVersion = 0;
+            _mirrorTrackCount = 0;
             _catalogTag = string.Empty;
             // 换新列表而不是原地清空：后台读快照或同步的线程可能还拿着旧列表
             _cachedTracks = new List<TrackItem>();
@@ -378,6 +379,15 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         return (req, sent);
     }
 
+    public string? GetStreamBearer(string url)
+    {
+        var (request, bearer) = CreateAuthorizedRequest(HttpMethod.Get, url);
+        request.Dispose();
+        return bearer;
+    }
+
+    public string StreamCacheNamespace => CurrentServerKey();
+
     private void CheckTokenRejection(HttpResponseMessage resp, string? sentToken)
     {
         if (ServerAuthGuard.IsTokenRejection(resp, sentToken, _deviceToken, AllowedServerOrigins()))
@@ -452,9 +462,11 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         _snapshotLoaded = true;
         _snapshotTask = Task.Run(() =>
         {
-            TryLoadLibrarySnapshot(expectedServerKey);
+            var sqlite = OpenMirror(expectedServerKey);
+            if (sqlite is null) TryLoadLibrarySnapshot(expectedServerKey);
+            else LoadMirrorMetadata(sqlite, expectedServerKey);
             // 页面可能在快照读完前就取过一次空数据，读完通知它们重画
-            if (_cachedTracks.Count > 0) LibraryChanged?.Invoke(this, EventArgs.Empty);
+            if (CachedLibraryCount > 0) LibraryChanged?.Invoke(this, EventArgs.Empty);
         });
     }
 
@@ -529,6 +541,11 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         }
         await _snapshotTask.ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(ActiveBaseUrl)) return false;
+        var serverKey = CurrentServerKey();
+        if (OpenMirror(serverKey) is { } mirror)
+        {
+            return await SyncMirrorAsync(mirror, serverKey, forceFull, allowStale, ct).ConfigureAwait(false);
+        }
         if (!forceFull && _cachedTracks.Count > 0 && DateTimeOffset.UtcNow - _lastSyncAt < TimeSpan.FromSeconds(45))
         {
             return true;
@@ -682,9 +699,9 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         {
             try
             {
-                var before = (_syncVersion, _catalogTag, _cachedTracks.Count);
+                var before = (_syncVersion, _catalogTag, CachedLibraryCount);
                 var ok = await EnsureLibrarySyncedInternalAsync(forceFull: false, CancellationToken.None).ConfigureAwait(false);
-                if (ok && before != (_syncVersion, _catalogTag, _cachedTracks.Count))
+                if (ok && before != (_syncVersion, _catalogTag, CachedLibraryCount))
                 {
                     LibraryChanged?.Invoke(this, EventArgs.Empty);
                 }
@@ -701,6 +718,8 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     {
         if (IsSandboxMode) return await _fallback.GetLibraryTracksAsync(ct).ConfigureAwait(false);
         await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorListAsync("tracks", ParseClientTracks, ct).ConfigureAwait(false) is { } stored)
+            return stored;
         return _cachedTracks.ToList();
     }
 
@@ -721,18 +740,26 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     {
         if (IsSandboxMode) return await _fallback.GetAlbumsAsync(ct).ConfigureAwait(false);
         await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorListAsync("albums", ParseClientAlbums, ct).ConfigureAwait(false) is { } stored)
+            return stored;
         return _cachedAlbums.ToList();
     }
 
     public async Task<AlbumItem?> GetAlbumAsync(string albumId, CancellationToken ct = default)
     {
+        await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorAsync(new { op = "album", id = albumId }, ct).ConfigureAwait(false) is { } known)
+            return known.ValueKind == JsonValueKind.Object ? ParseClientAlbum(known) : null;
         var albums = await GetAlbumsAsync(ct).ConfigureAwait(false);
         return albums.FirstOrDefault(a => a.Id == albumId);
     }
 
     public async Task<IReadOnlyList<TrackItem>> GetAlbumTracksAsync(string albumId, CancellationToken ct = default)
     {
-        var tracks = await GetLibraryTracksAsync(ct).ConfigureAwait(false);
+        await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorAsync(new { op = "album_tracks", id = albumId }, ct).ConfigureAwait(false) is { } known)
+            return ParseClientTracks(known);
+        var tracks = IsSandboxMode ? await _fallback.GetLibraryTracksAsync(ct).ConfigureAwait(false) : _cachedTracks;
         return tracks.Where(t => t.AlbumId == albumId || string.Equals(t.AlbumTitle, albumId, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
@@ -740,11 +767,20 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     {
         if (IsSandboxMode) return await _fallback.GetArtistsAsync(ct).ConfigureAwait(false);
         await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorListAsync("artists", ParseClientArtists, ct).ConfigureAwait(false) is { } stored)
+            return stored;
         return _cachedArtists.ToList();
     }
 
     public async Task<ArtistItem?> GetArtistAsync(string artistId, CancellationToken ct = default)
     {
+        await EnsureLibrarySyncedAsync(ct).ConfigureAwait(false);
+        if (await ReadMirrorAsync(new { op = "artist", id = artistId }, ct).ConfigureAwait(false) is { } known)
+        {
+            if (known.ValueKind == JsonValueKind.Object) return ParseClientArtist(known);
+            var byName = await ReadMirrorAsync(new { op = "artist_by_name", name = artistId }, ct).ConfigureAwait(false);
+            return byName is { ValueKind: JsonValueKind.Object } artist ? ParseClientArtist(artist) : null;
+        }
         var artists = await GetArtistsAsync(ct).ConfigureAwait(false);
         return artists.FirstOrDefault(a => a.Id == artistId || a.Name == artistId);
     }
@@ -806,7 +842,8 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
                         ? coverId
                         : (!string.IsNullOrEmpty(baseUrl) ? $"{baseUrl}/api/client/v1/cover/{Uri.EscapeDataString(coverId)}" : null);
                 }
-                var canManage = !el.TryGetProperty("can_manage", out var cmEl) || cmEl.ValueKind != JsonValueKind.False;
+                var canManage = ClientPolicy.PlaylistAccess(el.TryGetProperty("can_manage", out var cmEl)
+                    ? cmEl.ValueKind != JsonValueKind.False : null);
                 var mgrNames = new List<string>();
                 if (el.TryGetProperty("managers", out var mgrsEl) && mgrsEl.ValueKind == JsonValueKind.Array)
                 {
@@ -894,7 +931,7 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         {
             throw new InvalidOperationException("尚未建立服务端管理会话，无法加入歌单；请在设置页点击「管理员登录」。");
         }
-        var track = _cachedTracks.FirstOrDefault(t => string.Equals(t.Id, trackId, StringComparison.OrdinalIgnoreCase))
+        var track = await GetLocalTrackAsync(trackId, ct).ConfigureAwait(false)
             ?? new TrackItem(trackId, trackId, "", "", "", "", TimeSpan.Zero, "FLAC", 44100, 16, 0, null, 0, 0, false, false, false, "曲库", "");
         var res = await _apiClient.AddTrackToServerPlaylistsAsync(new[] { playlistId }, track, ct).ConfigureAwait(false);
         if (!res.Ok)
@@ -937,7 +974,8 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     {
         if (IsSandboxMode) return await _fallback.ToggleFavoriteAsync(trackId, ct).ConfigureAwait(false);
 
-        var currentlyFav = _favoriteTrackIds.Contains(trackId);
+        var slot = await GetLocalTrackAsync(trackId, ct).ConfigureAwait(false);
+        var currentlyFav = slot?.IsFavorite ?? _favoriteTrackIds.Contains(trackId);
         var nextFav = !currentlyFav;
         var method = nextFav ? HttpMethod.Post : HttpMethod.Delete;
         object body = long.TryParse(trackId, out var numericId)
@@ -950,6 +988,16 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
             else _favoriteTrackIds.Remove(trackId);
             var idx = _cachedTracks.FindIndex(t => t.Id == trackId);
             if (idx >= 0) _cachedTracks[idx] = _cachedTracks[idx] with { IsFavorite = nextFav };
+            var key = CurrentServerKey();
+            if (OpenMirror(key) is { } mirror)
+            {
+                await _syncGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    if (key == CurrentServerKey()) MirrorCall(mirror, new { op = "set_favorite", id = trackId, enabled = nextFav });
+                }
+                finally { _syncGate.Release(); }
+            }
             return nextFav;
         }
         return currentlyFav;
@@ -985,10 +1033,23 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     public async Task<SearchResultBundle> SearchAsync(string query, CancellationToken ct = default)
     {
         if (IsSandboxMode) return await _fallback.SearchAsync(query, ct).ConfigureAwait(false);
-        using var doc = await GetClientV1Async($"/api/client/v1/search?q={Uri.EscapeDataString(query)}&scope=all", ct).ConfigureAwait(false);
+        var localTask = SearchLocalLibraryAsync(query, ct);
+        var remoteTask = SearchServerAsync(query, ct);
+        await Task.WhenAll(localTask, remoteTask).ConfigureAwait(false);
+        var remote = await remoteTask.ConfigureAwait(false);
+        return remote with { LocalTracks = MergeSearchTracks(await localTask.ConfigureAwait(false), remote.LocalTracks) };
+    }
+
+    public static IReadOnlyList<TrackItem> MergeSearchTracks(IEnumerable<TrackItem> indexed, IEnumerable<TrackItem> server) =>
+        indexed.Concat(server).DistinctBy(track => track.Id).Take(200).ToArray();
+
+    public async Task<SearchResultBundle> SearchServerAsync(string query, CancellationToken ct = default)
+    {
+        using var doc = await GetClientV1Async(
+            $"/api/client/v1/search?q={Uri.EscapeDataString(query)}&scope=all", ct).ConfigureAwait(false);
         if (doc is null)
         {
-            return new SearchResultBundle(query, Array.Empty<TrackItem>(), Array.Empty<TrackItem>(), Array.Empty<AlbumItem>(), Array.Empty<ArtistItem>(), Array.Empty<PlaylistItem>());
+            return new SearchResultBundle(query, [], [], [], [], []);
         }
         var r = doc.RootElement;
         var localTracks = r.TryGetProperty("tracks", out var tArr) && tArr.ValueKind == JsonValueKind.Array ? ParseClientTracks(tArr) : new List<TrackItem>();
@@ -1033,10 +1094,10 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
 
     // ==================== P4: 热评（?title=&artist=&tab=hot|new&offset=，读 items[]） ====================
 
-    public Task<CommentPage> GetCommentsAsync(string trackId, int page = 1, int pageSize = 10, CancellationToken ct = default)
+    public async Task<CommentPage> GetCommentsAsync(string trackId, int page = 1, int pageSize = 10, CancellationToken ct = default)
     {
-        var track = _cachedTracks.FirstOrDefault(t => t.Id == trackId);
-        return GetCommentsAsync(trackId, track?.Title, track?.ArtistName, "hot", Math.Max(0, (page - 1) * pageSize), ct);
+        var track = await GetLocalTrackAsync(trackId, ct).ConfigureAwait(false);
+        return await GetCommentsAsync(trackId, track?.Title, track?.ArtistName, "hot", Math.Max(0, (page - 1) * pageSize), ct).ConfigureAwait(false);
     }
 
     public async Task<CommentPage> GetCommentsAsync(string trackId, string? title, string? artist, string tab = "hot", int offset = 0, CancellationToken ct = default)
@@ -1055,7 +1116,7 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         var a = artist;
         if (string.IsNullOrWhiteSpace(t))
         {
-            var found = _cachedTracks.FirstOrDefault(x => x.Id == trackId);
+            var found = await GetLocalTrackAsync(trackId, ct).ConfigureAwait(false);
             t = found?.Title ?? trackId;
             a ??= found?.ArtistName ?? "";
         }
@@ -1711,26 +1772,31 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         var list = new List<TrackItem>();
         foreach (var el in arr.EnumerateArray())
         {
-            var id = el.TryGetProperty("id", out var idEl)
-                ? (idEl.ValueKind == JsonValueKind.Number ? idEl.GetInt64().ToString() : idEl.GetString() ?? "")
-                : "";
-            var title = GetStr(el, "title") ?? "未知曲目";
-            var artist = GetStr(el, "artist") ?? "未知歌手";
-            var album = GetStr(el, "album") ?? "";
-            var albumId = GetStr(el, "album_id") ?? album;
-            list.Add(new TrackItem(
-                id, title, artist, artist, albumId, album,
-                TimeSpan.FromMilliseconds(GetLong(el, "duration_ms")),
-                GetStr(el, "format") ?? "flac",
-                GetInt(el, "sample_rate", 44100),
-                GetInt(el, "bits", 16),
-                0,
-                NormalizeCover(GetStr(el, "cover")),
-                0x1A4E5E, 0xF4C95D,
-                GetBool(el, "favorite"), false, false, "曲库", title,
-                GetInt(el, "track_no", 1)));
+            list.Add(ParseClientTrack(el));
         }
         return list;
+    }
+
+    private TrackItem ParseClientTrack(JsonElement el)
+    {
+        var id = el.TryGetProperty("id", out var idEl) ? idEl.ToString() : "";
+        var title = GetStr(el, "title") ?? "未知曲目";
+        var artist = GetStr(el, "artist") ?? "未知歌手";
+        var album = GetStr(el, "album") ?? "";
+        return new TrackItem(
+            id, title, artist, artist, GetStr(el, "album_id") ?? album, album,
+            TimeSpan.FromMilliseconds(GetLong(el, "duration_ms")),
+            GetStr(el, "format") ?? GetStr(el, "codec") ?? "flac",
+            GetInt(el, "sample_rate", 44100),
+            GetInt(el, "bits", GetInt(el, "bit_depth", 16)),
+            GetInt(el, "bitrate_kbps"),
+            NormalizeCover(GetStr(el, "cover") ?? GetStr(el, "cover_url")),
+            0x1A4E5E, 0xF4C95D,
+            GetBool(el, "favorite") || GetBool(el, "is_favorite"), false,
+            GetBool(el, "is_instrumental"), "曲库", title,
+            GetInt(el, "track_no", GetInt(el, "track_number", 1)),
+            MediaRevision: GetStr(el, "media_version") is { Length: > 0 } version
+                ? version : $"{GetLong(el, "added_ms")}:{GetLong(el, "size")}");
     }
 
     private List<TrackItem> ParseOnlineSongs(JsonElement arr)
@@ -1742,7 +1808,8 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
             var title = GetStr(el, "title") ?? "未知曲目";
             var artist = GetStr(el, "artist") ?? "未知歌手";
             var album = GetStr(el, "album") ?? "";
-            var src = GetStr(el, "source") ?? "online";
+            var src = ClientPolicy.SourceName(GetStr(el, "source") ?? "online", GetStr(el, "origin"),
+                GetStr(el, "source_name"));
             list.Add(new TrackItem(
                 key, title, artist, artist, album, album,
                 TimeSpan.FromMilliseconds(GetLong(el, "duration_ms")),
@@ -1795,15 +1862,19 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         var list = new List<AlbumItem>();
         foreach (var el in arr.EnumerateArray())
         {
-            var artist = GetStr(el, "artist") ?? "未知歌手";
-            list.Add(new AlbumItem(
-                GetStr(el, "id") ?? "",
-                GetStr(el, "name") ?? "未知专辑",
-                artist, artist, 0, "", "",
-                NormalizeCover(GetStr(el, "cover")),
-                0x1A4E5E, 0xF4C95D, Array.Empty<string>()));
+            list.Add(ParseClientAlbum(el));
         }
         return list;
+    }
+
+    private AlbumItem ParseClientAlbum(JsonElement el)
+    {
+        var artist = GetStr(el, "artist") ?? "未知歌手";
+        return new AlbumItem(
+            GetStr(el, "id") ?? "", GetStr(el, "name") ?? GetStr(el, "title") ?? "未知专辑",
+            artist, artist, GetInt(el, "year"), "", "",
+            NormalizeCover(GetStr(el, "cover") ?? GetStr(el, "cover_url")),
+            0x1A4E5E, 0xF4C95D, Array.Empty<string>());
     }
 
     private List<ArtistItem> ParseClientArtists(JsonElement arr)
@@ -1811,13 +1882,18 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         var list = new List<ArtistItem>();
         foreach (var el in arr.EnumerateArray())
         {
-            var name = GetStr(el, "name") ?? "未知歌手";
-            list.Add(new ArtistItem(
-                name, name, "",
-                NormalizeCover(GetStr(el, "cover")),
-                0x2F7F8A, Array.Empty<string>(), Array.Empty<string>()));
+            list.Add(ParseClientArtist(el));
         }
         return list;
+    }
+
+    private ArtistItem ParseClientArtist(JsonElement el)
+    {
+        var name = GetStr(el, "name") ?? "未知歌手";
+        return new ArtistItem(
+            GetStr(el, "id") ?? name, name, GetStr(el, "bio") ?? "",
+            NormalizeCover(GetStr(el, "cover") ?? GetStr(el, "avatar_url")),
+            0x2F7F8A, Array.Empty<string>(), Array.Empty<string>());
     }
 
     private static string? ExtractServerError(string text)
@@ -1846,10 +1922,10 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
         => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static int GetInt(JsonElement el, string prop, int fallback = 0)
-        => el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : fallback;
 
     private static long GetLong(JsonElement el, string prop, long fallback = 0)
-        => el.TryGetProperty(prop, out var v) && v.TryGetInt64(out var l) ? l : fallback;
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var l) ? l : fallback;
 
     private static bool GetBool(JsonElement el, string prop)
         => el.TryGetProperty(prop, out var v) && (v.ValueKind == JsonValueKind.True || v.ValueKind == JsonValueKind.False) && v.GetBoolean();
@@ -1858,6 +1934,7 @@ public sealed class CoreMusicRepository : IMusicRepository, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CloseMirrors();
         _coreHandle?.Dispose();
         _http.Dispose();
         _mediaHttp.Dispose();

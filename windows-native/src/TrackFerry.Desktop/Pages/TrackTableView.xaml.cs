@@ -2,6 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using System.Text.Json;
+using TrackFerry.CoreBridge.Data;
 using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using TrackFerry.Desktop.ViewModels;
@@ -11,6 +13,11 @@ namespace TrackFerry.Desktop.Pages;
 public sealed partial class TrackTableView : UserControl
 {
     private readonly AppServices _services = AppServices.Instance;
+    private CoreMusicRepository? _pagedRepository;
+    private JsonElement? _nextPage;
+    private int _pageGeneration;
+    private int _loadingGeneration = -1;
+    private string _query = "";
     public LibraryViewModel ViewModel { get; } = new();
 
     public string? SourcePlaylistId { get; set; }
@@ -26,16 +33,80 @@ public sealed partial class TrackTableView : UserControl
 
     public void BindTracks(IReadOnlyList<TrackItem> tracks, string? playlistId = null)
     {
+        _pageGeneration++;
+        _pagedRepository = null;
+        _nextPage = null;
+        ViewModel.SetFilter(_query);
         SourcePlaylistId = playlistId;
         ViewModel.LoadExplicitTracks(tracks);
         UpdateSortHeaders();
     }
 
-    public void SetFilter(string query) => ViewModel.SetFilter(query);
+    public Task BindPagedTracksAsync(CoreMusicRepository repository)
+    {
+        SourcePlaylistId = null;
+        _pagedRepository = repository;
+        return ResetPagesAsync();
+    }
+
+    public void SetFilter(string query)
+    {
+        _query = query.Trim();
+        if (_pagedRepository is null) ViewModel.SetFilter(_query);
+        else _ = ResetPagesAsync();
+    }
+
+    private async Task ResetPagesAsync()
+    {
+        var repository = _pagedRepository;
+        if (repository is null) return;
+        var generation = ++_pageGeneration;
+        _nextPage = null;
+        ViewModel.SetFilter("");
+        if (_query.Length == 0)
+        {
+            await LoadPageAsync(generation, first: true);
+            return;
+        }
+        try
+        {
+            var rows = await repository.SearchLocalLibraryAsync(_query);
+            if (generation == _pageGeneration) ViewModel.LoadExplicitTracks(rows);
+        }
+        catch (IOException) { }
+    }
+
+    private async Task LoadPageAsync(int generation, bool first = false)
+    {
+        if (_pagedRepository is not { } repository || generation != _pageGeneration ||
+            _loadingGeneration == generation || (!first && _nextPage is null)) return;
+        _loadingGeneration = generation;
+        try
+        {
+            var page = await repository.GetLibraryPageAsync(first ? null : _nextPage, 80);
+            if (generation != _pageGeneration) return;
+            if (page.Reset)
+            {
+                await ResetPagesAsync();
+                return;
+            }
+            if (first) ViewModel.LoadExplicitTracks(page.Rows);
+            else ViewModel.AppendTracks(page.Rows);
+            _nextPage = page.Next;
+            UpdateSortHeaders();
+        }
+        catch (IOException) { }
+        finally
+        {
+            if (_loadingGeneration == generation) _loadingGeneration = -1;
+        }
+    }
 
     private void OnContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not TrackItem track) return;
+        if (_nextPage is not null && args.ItemIndex >= ViewModel.DisplayedTracks.Count - 16)
+            _ = LoadPageAsync(_pageGeneration);
         if (args.ItemContainer?.ContentTemplateRoot is DependencyObject root)
         {
             var img = FindDescendant<Image>(root, "RowCoverImage");

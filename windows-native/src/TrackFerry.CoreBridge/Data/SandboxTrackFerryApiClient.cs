@@ -873,7 +873,7 @@ public sealed class SandboxTrackFerryApiClient : ITrackFerryApiClient
             new(2, "渡口听潮", null, "水面舞台和歌词太治愈了，祝越做越好！", 12800, 1, "2026.02.04", "2026.02.04"),
             new(3, "松间煮茶", null, "V50 随缘，音量随你，支持良心开源项目。", 8800, 1, "2026.02.19", "2026.02.19")
         };
-        return Task.FromResult<FundingInfo?>(new FundingInfo(demoPartners.Sum(p => p.AmountFen), demoPartners.Count, "2026.05.01", "演示模式数据", "builtin", demoPartners));
+        return Task.FromResult<FundingInfo?>(new FundingInfo(demoPartners.Sum(p => p.AmountFen), demoPartners.Count, "2026.05.01", "演示模式数据", "builtin", demoPartners, FundingGoals.Builtin));
     }
 
     public IReadOnlyList<VoiceCommandGuide> GetVoiceCommandGuides() => new[]

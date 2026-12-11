@@ -3,6 +3,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using TrackFerry.CoreBridge.Data;
+using TrackFerry.CoreBridge.Models;
 using TrackFerry.Desktop.Services;
 using Windows.System;
 
@@ -11,6 +13,7 @@ namespace TrackFerry.Desktop.Pages;
 public sealed partial class SearchPage : Page
 {
     private readonly AppServices _services = AppServices.Instance;
+    private CancellationTokenSource? _search;
 
     public SearchPage()
     {
@@ -25,17 +28,65 @@ public sealed partial class SearchPage : Page
         await ExecuteSearchAsync(query);
     }
 
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        _search?.Cancel();
+        base.OnNavigatedFrom(e);
+    }
+
     private async Task ExecuteSearchAsync(string query)
     {
-        var bundle = await _services.ActiveRepository.SearchAsync(query);
-        LocalPivotItem.Header = $"本地曲库 ({bundle.LocalTracks.Count})";
-        OnlinePivotItem.Header = $"在线聚合 ({bundle.OnlineTracks.Count})";
-        AlbumsPivotItem.Header = $"专辑 ({bundle.Albums.Count})";
-        ArtistsPivotItem.Header = $"歌手 ({bundle.Artists.Count})";
-        LocalResultsTable.BindTracks(bundle.LocalTracks);
-        OnlineResultsTable.BindTracks(bundle.OnlineTracks);
-        RenderAlbums(bundle.Albums);
-        RenderArtists(bundle.Artists);
+        _search?.Cancel();
+        using var request = new CancellationTokenSource();
+        _search = request;
+        var repository = _services.ActiveRepository;
+        bool IsCurrent() => !request.IsCancellationRequested && ReferenceEquals(repository, _services.ActiveRepository);
+        var normalized = query.Trim();
+        BindLocal([]);
+        BindRemaining([], [], []);
+        try
+        {
+            if (normalized.Length == 0) return;
+            if (repository is CoreMusicRepository { IsSandboxMode: false } core)
+            {
+                var remote = core.SearchServerAsync(normalized, request.Token);
+                var local = await core.SearchLocalLibraryAsync(normalized, request.Token);
+                if (IsCurrent()) BindLocal(local);
+                var result = await remote;
+                if (!IsCurrent()) return;
+                var merged = CoreMusicRepository.MergeSearchTracks(local, result.LocalTracks);
+                if (!local.SequenceEqual(merged)) BindLocal(merged);
+                BindRemaining(result.OnlineTracks, result.Albums, result.Artists);
+            }
+            else
+            {
+                var result = await repository.SearchAsync(normalized, request.Token);
+                if (!IsCurrent()) return;
+                BindLocal(result.LocalTracks);
+                BindRemaining(result.OnlineTracks, result.Albums, result.Artists);
+            }
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_search, request)) _search = null;
+        }
+    }
+
+    private void BindLocal(IReadOnlyList<TrackItem> tracks)
+    {
+        LocalPivotItem.Header = $"本地曲库 ({tracks.Count})";
+        LocalResultsTable.BindTracks(tracks);
+    }
+
+    private void BindRemaining(IReadOnlyList<TrackItem> tracks, IReadOnlyList<AlbumItem> albums, IReadOnlyList<ArtistItem> artists)
+    {
+        OnlinePivotItem.Header = $"在线聚合 ({tracks.Count})";
+        AlbumsPivotItem.Header = $"专辑 ({albums.Count})";
+        ArtistsPivotItem.Header = $"歌手 ({artists.Count})";
+        OnlineResultsTable.BindTracks(tracks);
+        RenderAlbums(albums);
+        RenderArtists(artists);
     }
 
     private void RenderAlbums(IReadOnlyList<TrackFerry.CoreBridge.Models.AlbumItem> albums)

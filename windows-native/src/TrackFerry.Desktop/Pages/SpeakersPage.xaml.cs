@@ -883,8 +883,26 @@ public sealed partial class SpeakersPage : Page
         }
         else if (kind is "track" or "online")
         {
-            var tracks = await _services.ActiveRepository.GetLibraryTracksAsync();
-            foreach (var tr in tracks.Take(100))
+            var repository = _services.ActiveRepository;
+            IReadOnlyList<TrackItem> tracks;
+            if (repository is TrackFerry.CoreBridge.Data.CoreMusicRepository core)
+            {
+                var page = await core.GetLibraryPageAsync(null, 100);
+                tracks = page.Rows;
+                var currentRef = ExtractAlarmRefMatchKey(selectRef);
+                const string trackPrefix = "track:";
+                if (currentRef?.StartsWith(trackPrefix, StringComparison.Ordinal) == true)
+                {
+                    var trackId = currentRef[trackPrefix.Length..];
+                    if (!tracks.Any(track => track.Id == trackId) && await core.GetLocalTrackAsync(trackId) is { } selected)
+                        tracks = tracks.Prepend(selected).ToArray();
+                }
+            }
+            else
+            {
+                tracks = (await repository.GetLibraryTracksAsync()).Take(100).ToArray();
+            }
+            foreach (var tr in tracks)
             {
                 var lbl = $"{tr.Title} - {tr.ArtistName}";
                 if (long.TryParse(tr.Id, out var numId) && numId > 0)

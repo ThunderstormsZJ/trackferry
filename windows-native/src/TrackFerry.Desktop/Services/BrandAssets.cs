@@ -71,6 +71,7 @@ public static class BrandAssets
         return new BitmapImage(uri);
     }
 
+    public static ImageSource? AppTile() => Load("brand/app-tile.png");
     public static ImageSource? FishMark() => Load("brand/fish-mark.png");
     public static ImageSource? FishFull() => Load("brand/fish.png");
     public static ImageSource? CrewArt() => Load("brand/crew-art.png");

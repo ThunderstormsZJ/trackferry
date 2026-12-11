@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TrackFerry.CoreBridge.Models;
+using TrackFerry.CoreBridge.Native;
 
 namespace TrackFerry.CoreBridge.Data;
 
@@ -10,7 +11,8 @@ public sealed record PingProbeResult(
     bool Reachable,
     string? ServerId,
     string? Version,
-    int LatencyMs
+    int LatencyMs,
+    int MinClientProtocol = 1
 );
 
 /// <summary>
@@ -36,6 +38,7 @@ public sealed class NetworkRouteManager
     public NetworkRouteKind CurrentRoute { get; private set; } = NetworkRouteKind.SandboxOffline;
     public string ActiveBaseUrl { get; private set; } = string.Empty;
     public int LastLatencyMs { get; private set; }
+    public int MinClientProtocol { get; private set; } = 1;
     public string StatusSummary { get; private set; } = "免登录演示模式";
     public bool IsWeakNetworkSimulated { get; set; }
 
@@ -58,6 +61,7 @@ public sealed class NetworkRouteManager
         CurrentRoute = NetworkRouteKind.SandboxOffline;
         ActiveBaseUrl = string.Empty;
         LastLatencyMs = 0;
+        MinClientProtocol = 1;
         StatusSummary = "免登录演示模式 (离线同源)";
         RouteChanged?.Invoke(this, CurrentRoute);
     }
@@ -67,31 +71,35 @@ public sealed class NetworkRouteManager
     /// </summary>
     public async Task<NetworkRouteKind> EvaluateRouteAsync(bool forceWan = false, CancellationToken ct = default)
     {
-        if (_config is null)
+        var config = _config;
+        if (config is null)
         {
             EnterSandboxOfflineMode();
             return CurrentRoute;
         }
 
-        // 1. 若未强制公网且配置了局域网地址，400ms 极速探测局域网直连
-        if (!forceWan && !string.IsNullOrWhiteSpace(_config.LanUrl))
+        var plan = ClientPolicy.Route(!string.IsNullOrWhiteSpace(config.LanUrl), !string.IsNullOrWhiteSpace(config.WanUrl), forceWan);
+        if (plan.Lan && config.LanUrl is { } lan)
         {
-            var lanResult = await SafeProbeAsync(_config.LanUrl, DefaultLanProbeTimeout, ct).ConfigureAwait(false);
-            if (lanResult.Reachable && IsServerIdValid(lanResult.ServerId))
+            var lanResult = await SafeProbeAsync(lan, DefaultLanProbeTimeout, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_config, config)) return CurrentRoute;
+            if (lanResult.Reachable && ClientPolicy.MatchesServer(config.ServerId, lanResult.ServerId))
             {
-                SetRoute(NetworkRouteKind.LanDirect, _config.LanUrl, lanResult.LatencyMs,
+                MinClientProtocol = lanResult.MinClientProtocol;
+                SetRoute(NetworkRouteKind.LanDirect, lan, lanResult.LatencyMs,
                     $"局域网直连 · {lanResult.LatencyMs}ms");
                 return CurrentRoute;
             }
         }
 
-        // 2. 局域网不可达或串服时，切至公网 HTTPS
-        if (!string.IsNullOrWhiteSpace(_config.WanUrl))
+        if (plan.Wan && config.WanUrl is { } wan)
         {
-            var wanResult = await SafeProbeAsync(_config.WanUrl, DefaultWanProbeTimeout, ct).ConfigureAwait(false);
-            if (wanResult.Reachable && IsServerIdValid(wanResult.ServerId))
+            var wanResult = await SafeProbeAsync(wan, DefaultWanProbeTimeout, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_config, config)) return CurrentRoute;
+            if (wanResult.Reachable && ClientPolicy.MatchesServer(config.ServerId, wanResult.ServerId))
             {
-                SetRoute(NetworkRouteKind.WanHttps, _config.WanUrl, wanResult.LatencyMs,
+                MinClientProtocol = wanResult.MinClientProtocol;
+                SetRoute(NetworkRouteKind.WanHttps, wan, wanResult.LatencyMs,
                     $"公网 HTTPS · {wanResult.LatencyMs}ms");
                 return CurrentRoute;
             }
@@ -106,6 +114,23 @@ public sealed class NetworkRouteManager
     /// </summary>
     public AudioQuality ResolveEffectiveQuality(AudioQuality? requestOverride = null)
     {
+        var route = CurrentRoute switch
+        {
+            NetworkRouteKind.LanDirect => "lan",
+            NetworkRouteKind.WanHttps => "wan",
+            NetworkRouteKind.SandboxOffline => "sandbox",
+            _ => "offline",
+        };
+        if (ClientPolicy.Quality(IsWeakNetworkSimulated, QualityKey(requestOverride), QualityKey(_config?.ManualQualityOverride),
+            route, QualityKey(_config?.LanQuality ?? AudioQuality.Original)!,
+            QualityKey(_config?.WanQuality ?? AudioQuality.Standard192)!) is { } quality)
+            return quality switch
+            {
+                "original" => AudioQuality.Original,
+                "320" => AudioQuality.High320,
+                "128" => AudioQuality.Low128,
+                _ => AudioQuality.Standard192,
+            };
         if (IsWeakNetworkSimulated)
         {
             return AudioQuality.Low128;
@@ -130,14 +155,14 @@ public sealed class NetworkRouteManager
         };
     }
 
-    private bool IsServerIdValid(string? reportedServerId)
+    private static string? QualityKey(AudioQuality? quality) => quality switch
     {
-        if (_config is null || string.IsNullOrWhiteSpace(_config.ServerId))
-        {
-            return true;
-        }
-        return string.Equals(_config.ServerId, reportedServerId, StringComparison.Ordinal);
-    }
+        AudioQuality.Original => "original",
+        AudioQuality.High320 => "320",
+        AudioQuality.Standard192 => "192",
+        AudioQuality.Low128 => "128",
+        _ => null,
+    };
 
     private void SetRoute(NetworkRouteKind route, string baseUrl, int latencyMs, string summary)
     {
@@ -184,6 +209,7 @@ public sealed class NetworkRouteManager
         var root = doc.RootElement;
         var serverId = root.TryGetProperty("server_id", out var idEl) ? idEl.GetString() : null;
         var version = root.TryGetProperty("version", out var verEl) ? verEl.GetString() : null;
-        return new PingProbeResult(true, serverId, version, (int)sw.ElapsedMilliseconds);
+        var minimum = root.TryGetProperty("min_client_protocol", out var minEl) && minEl.TryGetInt32(out var protocol) ? protocol : 1;
+        return new PingProbeResult(true, serverId, version, (int)sw.ElapsedMilliseconds, minimum);
     }
 }

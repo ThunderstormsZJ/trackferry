@@ -28,7 +28,6 @@ public sealed partial class ChartsPage : Page
     }
 
     private readonly AppServices _services = AppServices.Instance;
-    private List<TrackItem> _allTracks = new();
     private List<ChartEntryVm> _currentEntries = new();
     private string _platformKey = "netease";
     private string _boardKey = "hot";
@@ -70,8 +69,6 @@ public sealed partial class ChartsPage : Page
         if (_platforms.Count == 0) _platforms = Platforms.ToList();
         if (!_platforms.Any(p => p.Key == _platformKey)) _platformKey = _platforms[0].Key;
 
-        var tracks = await _services.ActiveRepository.GetLibraryTracksAsync();
-        _allTracks = tracks.ToList();
         await RebuildHeadersAndBoardAsync();
     }
 
@@ -181,7 +178,7 @@ public sealed partial class ChartsPage : Page
         var remoteTracks = await _services.ApiClient.GetChartTracksAsync(plat.Key, _boardKey);
         IReadOnlyList<TrackItem> sourceTracks = remoteTracks.Count > 0
             ? remoteTracks
-            : (_services.IsSandboxMode ? _allTracks : Array.Empty<TrackItem>());
+            : (_services.IsSandboxMode ? await _services.SandboxRepository.GetLibraryTracksAsync() : Array.Empty<TrackItem>());
 
         _currentEntries = sourceTracks
             .Select((tr, rankIdx) => new ChartEntryVm

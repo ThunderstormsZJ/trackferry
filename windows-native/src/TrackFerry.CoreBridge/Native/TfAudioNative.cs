@@ -45,6 +45,23 @@ public static class TfAudioNative
         byte gaplessPreload);
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern IntPtr tf_audio_desktop_prepare_http(
+        SafeTfAudioHandle audioHandle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string uri,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? bearerToken,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? cachePath);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern TfNativeStatus tf_audio_desktop_load_prepared(
+        SafeTfAudioHandle audioHandle,
+        SafeTfAudioSourceHandle source,
+        double replayGainDb,
+        byte gaplessPreload);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern void tf_audio_desktop_destroy_prepared(IntPtr source);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     public static extern TfNativeStatus tf_audio_desktop_play_synth(
         SafeTfAudioHandle audioHandle,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string styleUtf8,

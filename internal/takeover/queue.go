@@ -657,6 +657,21 @@ func (d *Dispatcher) follow(q *queue) func(End) {
 // afterwards is how many random songs are drawn to follow a single one.
 const afterwards = 500
 
+// randomQueue makes a random list when "下一首" is said and nothing is queued. It keeps
+// TrackFerry playing from the library instead of handing the speaker back to Xiao AI.
+func (d *Dispatcher) randomQueue(dev, hardware string) *queue {
+	if d.Random == nil {
+		return nil
+	}
+	ids := d.Random(afterwards)
+	if len(ids) == 0 {
+		return nil
+	}
+	q := &queue{dev: dev, hardware: hardware, list: "接着随机放", ids: ids, order: slices.Clone(ids), pos: 0, drift: true}
+	d.enqueue(q)
+	return q
+}
+
 // After looks after a single song: random songs follow it as the settings say, it repeats if the
 // speaker is set to that, and it can be skipped. rt is for a song that is not in the library;
 // its track is 0.

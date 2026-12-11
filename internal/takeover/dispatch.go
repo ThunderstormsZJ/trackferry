@@ -542,6 +542,10 @@ func (d *Dispatcher) OnCommand(ctx context.Context, c store.Command, hardware, m
 		stage(store.StageNative, rt.Reason)
 		return
 	}
+	// "下一首" with nothing queued still means a song of ours: make a random list first.
+	if take && in.Control == "next" && d.queued(c.DeviceID) == nil {
+		d.randomQueue(c.DeviceID, hardware)
+	}
 	if q := d.queued(c.DeviceID); take && q != nil && (in.Control == "next" || in.Control == "previous") {
 		rt, req, ok := d.skip(q, c, hardware, tr)
 		if !current() {

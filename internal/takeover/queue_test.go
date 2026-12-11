@@ -200,9 +200,9 @@ func TestNextPreviousAndANewRequestWhileAListPlays(t *testing.T) {
 	}
 	sp.last().Ended(EndOther)
 	n = len(sp.started)
-	say("再下一首", intent.KindControl, "next") // Xiao AI's
-	if len(sp.started) != n {
-		t.Fatal("no list, yet it played")
+	say("再下一首", intent.KindControl, "next") // no list: a new random one
+	if len(sp.started) != n+1 {
+		t.Fatal("did not start a new random list")
 	}
 }
 

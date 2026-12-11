@@ -930,7 +930,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	// 改完踢掉自己的其他网页会话和原生端设备，只保留当前这台（docs/multi-user.md 8.3 节）
+	// 改完踢掉自己的其他网页会话和原生端设备，只保留当前这台。
 	if p.SessionToken != "" {
 		_ = s.Store.DeleteUserSessionsExcept(r.Context(), u.ID, p.SessionToken)
 		_ = s.Store.RevokeUserClientDevices(r.Context(), u.ID, time.Now().UTC())

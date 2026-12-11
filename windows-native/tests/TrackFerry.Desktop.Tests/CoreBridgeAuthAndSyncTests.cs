@@ -10,7 +10,7 @@ using Xunit;
 namespace TrackFerry.Desktop.Tests;
 
 /// <summary>
-/// 覆盖 docs/multi-user.md 0.6 节 Windows 全部核心改造的本地回环单元测试（严禁访问真实外网或真实音箱）。
+/// 通过本地回环服务验证 Windows 客户端鉴权和同步。
 /// </summary>
 public sealed class CoreBridgeAuthAndSyncTests
 {

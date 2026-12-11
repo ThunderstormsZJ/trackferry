@@ -9,7 +9,7 @@ namespace TrackFerry.CoreBridge.Data;
 /// <summary>
 /// mDNS `_trackferry._tcp.local.` 局域网自动发现（RFC 6762 / 6763 纯托管实现，零外部依赖）：
 /// - 发送 `_trackferry._tcp.local.` PTR 组播查询并解析 PTR / SRV / TXT / A 记录；
-/// - 严格遵循 docs/multi-user.md 0.6 节：优先采用 TXT 记录中的 `port` 字段（SRV 中的端口为电视端端口）。
+/// - 优先采用 TXT 记录中的 `port` 字段，SRV 中的端口供电视端使用。
 /// </summary>
 public sealed record MdnsServiceRecord(
     string InstanceName,

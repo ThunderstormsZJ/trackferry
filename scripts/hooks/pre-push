@@ -23,8 +23,16 @@ while read -r _ sha ref old; do
   [ "$sha" != "$zero" ] || continue
   if [ "$old" != "$zero" ] && git cat-file -e "$old" 2>/dev/null; then
     node scripts/check-commits.mjs "$old..$sha"
+    changed="$(git diff --name-only "$old" "$sha")"
   else
     node scripts/check-commits.mjs "$sha" --not --remotes="$remote"
+    changed="$(git log --name-only --format= "$sha" --not --remotes="$remote")"
+  fi
+  # 网页界面、设计基准或演示数据动了：实测布局、截图和基准比，原生端以 spec.json 为准
+  if [ -z "${parity:-}" ] && printf '%s\n' "$changed" | grep -Eq '^(web/src/|web/index\.html|design/|cmd/demo/)'; then
+    parity=1
+    echo "核对设计基准…"
+    node design/parity/parity.mjs all || { echo "✗ 网页和设计基准对不上，见上面；有意改的用 --write 更新基准并提交" >&2; exit 1; }
   fi
   if [ -z "$tested" ]; then
     tested=1

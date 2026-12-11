@@ -166,7 +166,7 @@ public interface ITrackFerryApiClient : IDisposable
     Task<ApiActionResult> ChangeAdminPasswordAsync(string currentPassword, string newPassword, CancellationToken ct = default);
     Task<FundingInfo?> GetFundingAsync(CancellationToken ct = default);
 
-    // 8.6 多用户身份、我的设备与家庭成员（docs/multi-user.md 第 12 节）
+    // 多用户身份、我的设备与家庭成员。
     Task<ClientMeInfo> GetClientMeAsync(CancellationToken ct = default);
     Task<IReadOnlyList<UserDeviceEntry>> GetMyDevicesAsync(CancellationToken ct = default);
     Task<ApiActionResult> KickMyDeviceAsync(string kind, string deviceId, CancellationToken ct = default);

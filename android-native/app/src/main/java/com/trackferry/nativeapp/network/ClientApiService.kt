@@ -1734,7 +1734,7 @@ class ClientApiService(
             )
         }
 
-        /** 歌单管理者的显示名，用顿号连起来；没有管理者时为空（docs/multi-user.md 第 5 节）。 */
+        /** 歌单管理者的显示名，用顿号连起来。没有管理者时为空。 */
         internal fun managersLabelOf(obj: JSONObject): String {
             val arr = obj.optJSONArray("managers") ?: return ""
             return buildList {

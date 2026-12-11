@@ -11,12 +11,12 @@ export const ADMIN_SETTING_GROUPS: SettingNavGroup[] = [
   ['', [['about', '关于']]],
 ];
 
-/** 判断登录页是否显示用户名输入框（docs/multi-user.md 8.1 & 11 节）。 */
+/** 判断登录页是否显示用户名输入框。 */
 export function shouldShowUsernameField(session: Pick<Session, 'multi_user'> | null | undefined): boolean {
   return !!session?.multi_user;
 }
 
-/** 按角色返回设置页可见分组（docs/multi-user.md 第 11 节）。 */
+/** 按角色返回设置页可见分组。 */
 export function visibleSettingGroups(canSettings: boolean, canManageAnyAlarm: boolean): SettingNavGroup[] {
   if (canSettings) return ADMIN_SETTING_GROUPS;
   const groups: SettingNavGroup[] = [

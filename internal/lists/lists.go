@@ -1087,7 +1087,7 @@ func (s *Service) copyFrom(ctx context.Context, r library.Server, c *Copied) err
 			have = append(have, l)
 			c.Lists++
 
-			// 搬迁歌单管理者（docs/multi-user.md 5.4 节）
+			// 搬迁歌单管理者。
 			newID := strconv.FormatInt(l.ID, 10)
 			if c.IDMap == nil {
 				c.IDMap = map[string]string{}

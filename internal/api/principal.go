@@ -12,7 +12,7 @@ import (
 	"trackferry/internal/store"
 )
 
-// PrincipalKind 标识请求主体类别（对应 docs/multi-user.md 第 2.2 节）。
+// PrincipalKind 标识请求主体类别。
 type PrincipalKind string
 
 const (
@@ -239,7 +239,7 @@ func writeListLocked(w http.ResponseWriter, managers []store.ListManager, action
 	writeError(w, http.StatusForbidden, "list_locked", "这个歌单由"+who+"管理，你不能"+action)
 }
 
-// listWithManagers 在对外返回歌单对象时附加 can_manage 与 managers 字段（docs/multi-user.md 5.2 节）。
+// listWithManagers 在对外返回歌单对象时附加 can_manage 与 managers 字段。
 type listWithManagers struct {
 	lists.List
 	CanManage bool                `json:"can_manage"`

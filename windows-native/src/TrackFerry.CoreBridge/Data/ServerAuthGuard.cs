@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 namespace TrackFerry.CoreBridge.Data;
 
 /// <summary>
-/// 统一服务器同源鉴权与设备令牌失效判定（1:1 对齐 docs/multi-user.md 第 0.3 / 0.6 节与安卓 ServerGate.kt）：
+/// 统一服务器同源鉴权与设备令牌失效判定，与安卓 ServerGate.kt 保持一致：
 /// - 严禁将 Bearer 令牌写入 HttpClient.DefaultRequestHeaders，仅对当前绑定服务器的同源请求逐条附带；
 /// - 只有 401 且带 WWW-Authenticate: Bearer realm="trackferry..."，且本次请求确实向当前服务器附带了当前令牌时，
 ///   才判定为设备被移除/令牌失效（避免把登录密码输错的 401 误判为令牌吊销）。

@@ -73,7 +73,7 @@ type clientPlaylistSummary struct {
 	Count    int    `json:"count"`
 	Cover    string `json:"cover,omitempty"`
 	ReadOnly bool   `json:"read_only,omitempty"`
-	// CanManage 与 Managers 同网页歌单：没有管理权时客户端隐藏删歌、改名、删除（docs/multi-user.md 第 5 节）。
+	// CanManage 与 Managers 同网页歌单：没有管理权时客户端隐藏删歌、改名、删除。
 	CanManage bool                `json:"can_manage"`
 	Managers  []store.ListManager `json:"managers"`
 }

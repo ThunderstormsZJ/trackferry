@@ -43,7 +43,7 @@ func (s *Server) mountClientV1(mux *http.ServeMux) {
 	pub("POST "+clientAPI+"/pair/qr", s.clientPairQRRedeem)
 	pub("POST "+clientAPI+"/auth", s.clientPasswordAuth)
 
-	// 配对批准与设备管理（按 docs/multi-user.md 第 10 节：批准/扫码/查看/改名/吊销对成员开放，并在处理函数内严格按角色约束）
+	// 成员可批准配对、扫码及管理设备，处理函数按角色限制操作范围。
 	member := func(pattern string, h http.HandlerFunc) {
 		s.recordRoute(pattern, RouteMember)
 		mux.Handle(pattern, s.requireRole(RouteMember, h))
@@ -151,7 +151,7 @@ func (s *Server) clientPing(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// clientMe 返回当前原生客户端所属用户身份、权限矩阵与设备摘要（docs/multi-user.md 第 9 节）。
+// clientMe 返回当前原生客户端所属用户身份、权限矩阵与设备摘要。
 func (s *Server) clientMe(w http.ResponseWriter, r *http.Request) {
 	dev, ok := clientDeviceFromContext(r.Context())
 	if !ok {

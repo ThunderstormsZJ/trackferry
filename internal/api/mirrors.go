@@ -26,7 +26,16 @@ func (s *Server) listDetail(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"list": l, "entries": es, "tracks": tracksOf(es), "summary": lists.Count(es), "random_excluded": s.Lists.RandomExcluded(ctx, l.ID)})
+	dl := s.decorateList(ctx, principalOrFamily(r.Context()), l)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"list":            dl,
+		"entries":         es,
+		"tracks":          tracksOf(es),
+		"summary":         lists.Count(es),
+		"random_excluded": s.Lists.RandomExcluded(ctx, l.ID),
+		"can_manage":      dl.CanManage,
+		"managers":        dl.Managers,
+	})
 }
 
 func (s *Server) listOf(ctx context.Context, w http.ResponseWriter, id string) (lists.List, []lists.Entry, bool) {
@@ -113,6 +122,9 @@ func (s *Server) listImport(w http.ResponseWriter, r *http.Request) {
 		}
 		listError(w, err)
 		return
+	}
+	if p := principalOrFamily(r.Context()); p.IsMember() && s.Store != nil {
+		_ = s.Store.SetListManagers(ctx, l.ID, []int64{p.UserID})
 	}
 	_, es, err := s.Lists.Playlist(ctx, l.ID)
 	if err != nil {

@@ -97,25 +97,28 @@ const KEEP = 'trackferry.keep';
 const remembered = () => { try { return localStorage.getItem(KEEP) !== 'off'; } catch { return true; } };
 
 /** Gives the password to the browser's own store; the page itself never writes it down. */
-async function handOver(password: string) {
+async function handOver(password: string, username = 'TrackFerry') {
   const Credential = (window as { PasswordCredential?: new (c: { id: string; name: string; password: string }) => globalThis.Credential }).PasswordCredential;
   if (!Credential || !navigator.credentials) return;
-  await Promise.race([navigator.credentials.store(new Credential({ id: 'TrackFerry', name: 'TrackFerry', password })).catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
+  await Promise.race([navigator.credentials.store(new Credential({ id: username, name: username, password })).catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
 }
 
-export function Login({ onDone }: { onDone: () => void }) {
+export function Login({ onDone, multiUser = false }: { onDone: () => void; multiUser?: boolean }) {
+  const [username, setUsername] = useState('');
   const [pw, setPw] = useState('');
   const [keep, setKeep] = useState(remembered);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    const u = username.trim();
+    if (multiUser && !u) return setError('请填写用户名');
     setBusy(true);
     setError(null);
     try {
-      await api.login(pw, keep);
+      await api.login(pw, keep, multiUser ? u : undefined);
       try { localStorage.setItem(KEEP, keep ? 'on' : 'off'); } catch { /* asked again next time */ }
-      if (keep) await handOver(pw);
+      if (keep) await handOver(pw, multiUser ? u : 'TrackFerry');
       onDone();
     } catch (err) {
       setError((err as ApiError).message);
@@ -127,15 +130,22 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <AuthShell title="TrackFerry" lead="">
       <form className="form" onSubmit={submit} autoComplete={keep ? 'on' : 'off'}>
-        <input className="login-who" type="text" name="username" value="TrackFerry" autoComplete="username" readOnly tabIndex={-1} aria-hidden="true" />
+        {multiUser ? (
+          <label className="field">
+            <span>用户名</span>
+            <input type="text" name="username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="off" spellCheck={false} placeholder="管理员为 admin" autoFocus required />
+          </label>
+        ) : (
+          <input className="login-who" type="text" name="username" value="TrackFerry" autoComplete="username" readOnly tabIndex={-1} aria-hidden="true" />
+        )}
         <label className="field">
-          <span>管理密码</span>
-          <input type="password" name="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={keep ? 'current-password' : 'off'} autoFocus required />
+          <span>{multiUser ? '密码' : '管理密码'}</span>
+          <input type="password" name="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={keep ? 'current-password' : 'off'} autoFocus={!multiUser} required />
         </label>
         <label className="login-keep"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /><span>保存密码<small>{keep ? '由浏览器保存，180 天内不用再登录' : '关掉浏览器就要重新登录'}</small></span></label>
         {error && <p className="field-error" role="alert">{error}</p>}
-        <button className="btn btn-primary btn-block" disabled={busy || !pw}>{busy ? '正在登录…' : '登录'}</button>
-        <p className="form-foot">忘记密码：在 NAS 上运行 <code>docker exec trackferry /trackferry reset-admin</code>，再用它给出的新初始化码重设。</p>
+        <button className="btn btn-primary btn-block" disabled={busy || !pw || (multiUser && !username.trim())}>{busy ? '正在登录…' : '登录'}</button>
+        <p className="form-foot">忘记密码：{multiUser ? '成员可请管理员重置；管理员可在' : '在'} NAS 上运行 <code>docker exec trackferry /trackferry reset-admin</code>，再用它给出的新初始化码重设。</p>
       </form>
     </AuthShell>
   );

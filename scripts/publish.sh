@@ -45,7 +45,7 @@ done_before() {
   [ "${1:-}" != --rebuild ] && [ "$(cat "$built" 2>/dev/null)" = "$commit" ] || return 1
   local f
   for f in dist/amd64/trackferry dist/arm64/trackferry dist/arm/trackferry dist/ca-certificates.crt \
-    "dist/trackferry-app-$v-arm64.apk" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" \
+    "dist/trackferry-android-$v.apk" "dist/trackferry-windows-$v-x64-setup.exe" "dist/trackferry-tv-$v-android-armeabi-v7a.apk" \
     "dist/trackferry-tv-$v-android-arm64-v8a.apk" "dist/trackferry-$v-fnos-x86.fpk" "dist/trackferry-$v-fnos-arm.fpk"; do
     [ -s "$f" ] || return 1
   done
@@ -63,6 +63,9 @@ rm -f "$built"
 [ -z "$(gofmt -l cmd internal)" ] || { echo "有文件没有 gofmt" >&2; exit 1; }
 go vet ./...
 go test -race ./...
+(cd native-core && cargo test --workspace --locked)
+python3 design/parity/check_generated.py
+node design/parity/literals.mjs
 
 step 构建
 mkdir -p build/run dist
@@ -96,17 +99,28 @@ tv() {
     cp "$f" "dist/trackferry-tv-$v-android-$abi.apk"
   done
 }
-# The phone app, one ABI (arm64 covers essentially every phone in use), signed with its own key.
 app() {
+  local sdk signer f native_test_name native_test_lib
   [ -f .private/trackferry-app.properties ] || { echo "缺少 .private/trackferry-app.properties，安卓应用无法签名" >&2; exit 1; }
-  [ -f android-app/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-app/local.properties" >&2; exit 1; }
-  (cd android-app && ./gradlew --no-daemon -q clean assembleRelease)
-  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-app/local.properties)}"
+  [ -f android-native/local.properties ] || [ -n "${ANDROID_HOME:-}" ] || { echo "找不到 Android SDK：设置 ANDROID_HOME 或 android-native/local.properties" >&2; exit 1; }
+  sdk="${ANDROID_HOME:-$(sed -n 's/^sdk.dir=//p' android-native/local.properties)}"
+  case "$(uname -s)" in
+    Darwin) native_test_name=libtf_core.dylib ;;
+    Linux) native_test_name=libtf_core.so ;;
+    *) echo "无法识别本机 JNI 测试库格式" >&2; exit 1 ;;
+  esac
+  (cd native-core && cargo build --locked -p tf-core --features jni-test)
+  native_test_lib="$(pwd)/native-core/target/debug/$native_test_name"
+  (cd android-native && ./gradlew --no-daemon -q :app:testDebugUnitTest \
+    --tests '*.NativePolicyContractTest' "-PtrackferryNativeTestLibrary=$native_test_lib")
+  (cd native-core && ANDROID_HOME="$sdk" cargo ndk -P 26 -t aarch64-linux-android -t armv7-linux-androideabi \
+    -o ../android-native/app/src/main/jniLibs build --profile android --locked -p tf-core)
+  (cd android-native && ./gradlew --no-daemon -q testDebugUnitTest assembleRelease)
   signer="$(ls -d "$sdk"/build-tools/*/ | sort -V | tail -1)apksigner"
-  f="android-app/app/build/outputs/apk/release/app-release.apk"
+  f="android-native/app/build/outputs/apk/release/app-release.apk"
   "$signer" verify "$f" >/dev/null || { echo "$f 没有签名" >&2; exit 1; }
-  "$signer" verify --print-certs "$f" | grep -q "CN=TrackFerry" || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
-  cp "$f" "dist/trackferry-app-$v-arm64.apk"
+  "$signer" verify --print-certs "$f" | grep -Eq 'CN=TrackFerry($|,)' || { echo "$f 不是用应用密钥签的" >&2; exit 1; }
+  cp "$f" "dist/trackferry-android-$v.apk"
 }
 
 # The fnOS packages, one per architecture. Signed when this machine has the fnOS developer
@@ -128,10 +142,21 @@ step 电视应用
 tv
 step 安卓应用
 app
+step Windows 安装包
+bash scripts/build-windows-client.sh
 step 飞牛应用包
 fpk
 printf '%s\n' "$commit" > "$built"
 fi
+native_android="dist/trackferry-android-$v.apk"
+native_windows="dist/trackferry-windows-$v-x64-setup.exe"
+go run ./scripts/sign "$v" android-app/universal "$native_android" > "$native_android.sig"
+go run ./scripts/sign "$v" windows/x64 "$native_windows" > "$native_windows.sig"
+for abi in armeabi-v7a arm64-v8a; do
+  f="dist/trackferry-tv-$v-android-$abi.apk"
+  go run ./scripts/sign "$v" "android/$abi" "$f" > "$f.sig"
+done
+scripts/check-release.sh --assets
 if [ "${1:-}" = --build ]; then bx -t "$image:$v"; DOCKERFILE=build/Dockerfile.ffmpeg bx -t "$image:$v-ffmpeg"; exit; fi
 
 step 镜像
@@ -179,14 +204,9 @@ for a in x86 arm; do
   go run ./scripts/sign "$v" "fnos/$a" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
-# The phone app: a plain download, nothing fetches it automatically.
-f="dist/trackferry-app-$v-arm64.apk"
-go run ./scripts/sign "$v" "android/arm64" "$f" > "$f.sig"
-assets+=("$f" "$f.sig")
-# The television apps: the server fetches these and checks the signature (internal/update/tv.go).
+assets+=("$native_android" "$native_android.sig" "$native_windows" "$native_windows.sig")
 for abi in armeabi-v7a arm64-v8a; do
   f="dist/trackferry-tv-$v-android-$abi.apk"
-  go run ./scripts/sign "$v" "android/$abi" "$f" > "$f.sig"
   assets+=("$f" "$f.sig")
 done
 if have="$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null)"; then

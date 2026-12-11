@@ -2,12 +2,19 @@
 
 管理页使用的 JSON 接口，也可以给脚本用。接口可能随版本调整。
 
-## 鉴权
+## 鉴权与角色
 
 - 浏览器：登录后的会话 Cookie，写操作加请求头 `X-Requested-With: trackferry`。
-- 脚本：`Authorization: Bearer <data/private/admin_token 的内容>`。
+- 原生客户端：通过 `/api/client/v1/auth` 或配对换取的设备专属 `Authorization: Bearer <设备令牌>`，按所属用户角色鉴权。
 
-错误返回 `{"error": "代号", "message": "给人看的说明"}`。
+## 原生客户端更新
+
+原生客户端通过 `/api/client/v1/update` 查看版本。安卓使用 `platform=android&arch=universal`，Windows 使用 `platform=windows&arch=x64`。状态分为 `server` 和 `app`。成员可更新自己的 App，只有管理员可通过 `POST /api/client/v1/update/server/check` 和 `POST /api/client/v1/update/server/install` 检查、安装服务端更新。
+
+`POST /api/client/v1/update/app` 准备服务端当前版本的安装包，`GET /api/client/v1/update/app/file` 下载。安装包就绪时返回 SHA-256 和签名，下载响应支持 `Range`、`If-Range`，`ETag` 为包的 SHA-256。已登录的网页也可以准备和下载安装包。实时连接携带平台参数时，状态变化通过 `update` 事件发送。细节见 [原生客户端 API](openapi-client-v1.yaml)。
+- 脚本：`Authorization: Bearer <data/private/admin_token 的内容>`，权限等同管理员。
+
+所有接口在服务端按角色表划分 `member`（成员可用）与 `admin`（仅管理员）；成员访问管理员接口统一返回 `403 forbidden`（「这需要管理员来做」）；歌单删改受管理者保护时返回 `403 list_locked`。错误统一返回 `{"error": "代号", "message": "给人看的说明"}`。
 
 ## 无需登录
 
@@ -179,8 +186,14 @@ Android TV 使用独立的 HTTPS 端口（默认 `18562`）。`/api/tv/v1/info` 
 | `GET·DELETE /api/xiaomi` | 关联状态、解除 |
 | `/api/xiaomi/qr`、`/qr.png` | 扫码登录 |
 | `/api/xiaomi/password`、`/captcha`、`/verify` | 密码登录 |
-| `POST /api/password` | 改管理密码 |
-| `GET·PUT /api/me` `{"name":"客厅 iPad"}` | 这台浏览器的名字（登录时按设备自动起，重名加 2、3）；改名 1 到 20 个字，只影响这一台。脚本令牌没有名字 |
+| `POST /api/password` · `PUT /api/me/password` | 改当前登录用户自己的密码（成员与管理员均可用），改完踢掉自己的其他网页会话与原生设备，保留当前设备 |
+| `GET·PUT /api/me` `{"name":"客厅 iPad"}` | 这台设备的名字（1 到 20 个字，仅设备自己或管理员可改） |
+| `GET /api/me/devices` · `DELETE /api/me/devices/{kind}/{devId}` | 查看或踢下线自己名下的网页会话与原生设备（`kind` 为 `web` 或 `client`） |
+| `GET·POST /api/users` · `PATCH·DELETE /api/users/{id}` | 仅管理员：家庭成员列表（含设备数、可管歌单、可管闹钟音箱）、添加成员、改显示名/停用启用、删除成员 |
+| `PUT /api/users/{id}/password` | 仅管理员：重置成员密码并立即踢掉其全部网页会话和原生设备 |
+| `GET /api/users/{id}/devices` · `DELETE /api/users/{id}/devices/{kind}/{devId}` | 仅管理员：查看或踢掉指定成员名下的设备 |
+| `GET·PUT /api/users/{id}/alarm-devices` | 仅管理员：读取或设置某成员可管理闹钟的音箱 ID 列表（`{"device_ids":[...]}`） |
+| `PUT /api/lists/{id}/managers` | 仅管理员：指定某张歌单的管理者（`{"user_ids":[...]}`；空数组表示所有人可删改） |
 | `GET /api/status` | 运行状态 |
 | `GET·PUT /api/public-url` · `POST /api/public-url/check` `{"url":""}` | 音箱取歌地址：现在的值和来自哪里（`page` 页面填的、`config` 部署时给的）；保存，`{"empty":true}` 回到部署时的值；“试一下”，按音箱的路径回连一次 |
 | `GET·PUT /api/home` · `POST /api/home/token` | Home Assistant 接口的开关 `{"enabled": true}`；换新令牌，只返回这一次 |

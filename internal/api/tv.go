@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"trackferry/internal/store"
 	"trackferry/internal/takeover"
 	"trackferry/internal/tv"
+	"trackferry/internal/update"
 )
 
 const tvAPI = "/api/tv/v1"
@@ -402,19 +402,14 @@ func (s *Server) tvAppFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_update", "这个服务器不提供电视应用更新")
 		return
 	}
-	path, st, err := s.Update.TVFile(r.URL.Query().Get("abi"))
+	f, st, err := s.Update.OpenClientApp(r.Context(), update.AppTarget{Platform: "tv", Arch: r.URL.Query().Get("abi")})
 	if err != nil {
 		writeError(w, http.StatusConflict, "not_ready", err.Error())
-		return
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		writeError(w, http.StatusConflict, "not_ready", "新版电视应用还没有准备好")
 		return
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("X-TrackFerry-SHA256", st.SHA256)
 	w.Header().Set("X-TrackFerry-Version", st.Version)
-	http.ServeContent(w, r, filepath.Base(path), time.Time{}, f)
+	http.ServeContent(w, r, filepath.Base(f.Name()), time.Time{}, f)
 }

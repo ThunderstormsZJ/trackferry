@@ -1,0 +1,277 @@
+<Page
+    x:Class="TrackFerry.Desktop.Pages.NowPlayingImmersivePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:TrackFerry.Desktop.Controls"
+    xmlns:models="using:TrackFerry.CoreBridge.Models"
+    Background="Transparent">
+
+    <Grid>
+        <!-- 底层：TrackFerry 独家实时水面舞台 -->
+        <controls:WaterStageCanvas x:Name="StageWaterCanvas" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+
+        <!-- 护眼柔光层：深色主题极轻暗角，浅色主题保持通透 -->
+        <Border x:Name="ImmersiveScrim" IsHitTestVisible="False" Background="#24000000" Visibility="Collapsed" />
+
+        <!-- 电影级 60fps 全舞台底部音频频谱（封面+歌词 / 纯词模式全程可见，与小鱼进度条留足间距） -->
+        <controls:AudioSpectrumView
+            x:Name="StageSpectrumView"
+            VerticalAlignment="Bottom"
+            HorizontalAlignment="Stretch"
+            Height="96"
+            Margin="0,0,0,96"
+            Opacity="0.88"
+            IsHitTestVisible="False" />
+
+        <!-- 三段式清爽布局：顶极简切换 | 中宽松主舞台 | 底全宽经典小鱼播放条 + 一行满血底栏 -->
+        <Grid Padding="36,40,36,18" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- 1. 顶部极简栏：左收起 | 正中「封面 + 歌词 / 纯词」二段切换 | 右彻底留白 -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button
+                    Click="OnCollapseClick"
+                    HorizontalAlignment="Left"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="10,7"
+                    CornerRadius="12"
+                    ToolTipService.ToolTip="收起播放页 (Esc)">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE70D;" FontSize="13" Foreground="{ThemeResource TfInk2Brush}" />
+                        <TextBlock Text="收起" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                    </StackPanel>
+                </Button>
+
+                <Border
+                    Grid.Column="1"
+                    CornerRadius="14"
+                    Background="{ThemeResource TfGlassFillBrush}"
+                    BorderBrush="{ThemeResource TfLineBrush}"
+                    BorderThickness="1"
+                    Padding="3">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="ModeSplitBtn" Content="封面 + 歌词" Click="OnModeSplitClick" CornerRadius="11" Padding="16,5" FontSize="12.5" BorderThickness="0" />
+                        <Button x:Name="ModePureLyricsBtn" Content="纯词" Click="OnModePureLyricsClick" CornerRadius="11" Padding="18,5" FontSize="12.5" BorderThickness="0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 2. 主舞台：左纯净浮水大封面 + 歌名 | 右大号沉浸歌词（纯词模式隐藏左列、歌词居中） -->
+            <Grid Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ColumnSpacing="56" Margin="12,0,12,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="LeftStageCol" Width="*" />
+                    <ColumnDefinition x:Name="RightStageCol" Width="1.28*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 左侧：1:1 Web 风格纯净立体浮水大封面（无丑黑胶探边，可叠加 360° 星环频谱） -->
+                <StackPanel x:Name="LeftStageHost" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="18">
+                    <Grid Width="380" Height="380" HorizontalAlignment="Center">
+                        <!-- 360° 72 段星环频谱（切换到星环模式时环绕大封面舞动） -->
+                        <controls:AudioSpectrumView
+                            x:Name="RadialSpectrumView"
+                            Width="380"
+                            Height="380"
+                            IsRadialHost="True"
+                            InnerRadius="156"
+                            IsHitTestVisible="False" />
+
+                        <!-- 纯净高清浮水大封面（立体投影 + 镜面微边） -->
+                        <Border
+                            x:Name="AlbumArtBorder"
+                            Width="308"
+                            Height="308"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            CornerRadius="22"
+                            BorderBrush="#42FFFFFF"
+                            BorderThickness="1"
+                            Background="{ThemeResource TfElevatedBrush}">
+                            <Image x:Name="AlbumArtImage" Stretch="UniformToFill" />
+                        </Border>
+                    </Grid>
+
+                    <StackPanel Spacing="5" HorizontalAlignment="Center" MaxWidth="360">
+                        <TextBlock x:Name="TitleText" Text="夜渡潮声" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInkBrush}" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                            <TextBlock x:Name="SubtitleText" Text="林渡舟 — 潮汐手记" FontSize="13.5" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInk2Brush}" />
+                            <TextBlock Text="·" FontSize="13" Foreground="{ThemeResource TfInk3Brush}" />
+                            <TextBlock x:Name="AudioSpecBadge" Text="FLAC 96k/24bit" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 右侧：纯粹的歌词舞台（纯词模式自动居中大字号 + 顶部轻巧歌名微标） -->
+                <Grid x:Name="RightStageHost" Grid.Column="1" VerticalAlignment="Stretch" Margin="0,4,0,4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 仅纯词模式显示的居中精致歌名副标 -->
+                    <StackPanel x:Name="PureLyricsHeader" Visibility="Collapsed" HorizontalAlignment="Center" Spacing="2" Margin="0,4,0,6">
+                        <TextBlock x:Name="PureTitleText" Text="夜渡潮声" FontSize="20" FontWeight="Bold" HorizontalAlignment="Center" Foreground="{ThemeResource TfInkBrush}" />
+                        <TextBlock x:Name="PureSubtitleText" Text="林渡舟 — 潮汐手记" FontSize="12.5" HorizontalAlignment="Center" Foreground="{ThemeResource TfInk2Brush}" />
+                    </StackPanel>
+
+                    <ListView
+                        x:Name="LyricsList"
+                        Grid.Row="1"
+                        SelectionMode="None"
+                        IsItemClickEnabled="True"
+                        ItemClick="OnLyricLineClick"
+                        Padding="0,72,0,120"
+                        ScrollViewer.VerticalScrollBarVisibility="Hidden">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="models:LyricLine">
+                                <StackPanel Padding="6,13" Spacing="4" Opacity="0.38">
+                                    <TextBlock Text="{x:Bind Text}" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{ThemeResource TfInkBrush}" />
+                                    <TextBlock Text="{x:Bind Translation}" FontSize="13.5" TextWrapping="Wrap" Foreground="{ThemeResource TfInk2Brush}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+
+                    <!-- 右下角极轻歌词微调（-0.5s / +0.5s / 译 / A- / A+） -->
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                        <Button Content="-0.5s" Click="OnLyricOffsetMinusClick" Padding="7,4" CornerRadius="8" Background="Transparent" BorderThickness="0" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词提前 0.5 秒（支持 ±60 秒）" />
+                        <Button Content="+0.5s" Click="OnLyricOffsetPlusClick" Padding="7,4" CornerRadius="8" Background="Transparent" BorderThickness="0" FontSize="11.5" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="歌词延后 0.5 秒（支持 ±60 秒）" />
+                        <Button x:Name="LyricTransToggleBtn" Content="译" Click="OnToggleLyricTranslationClick" Padding="8,4" CornerRadius="8" Background="Transparent" BorderThickness="0" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="显示 / 隐藏双语翻译" />
+                        <Button Content="A-" Click="OnDecreaseLyricFontClick" Padding="8,4" CornerRadius="8" Background="Transparent" BorderThickness="0" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="减小歌词字号" />
+                        <Button Content="A+" Click="OnIncreaseLyricFontClick" Padding="8,4" CornerRadius="8" Background="Transparent" BorderThickness="0" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" ToolTipService.ToolTip="增大歌词字号" />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+
+            <!-- 3. 1:1 Web 经典宽屏底栏：整屏宽度 .swim 小鱼播放条 + 一行紧凑满血控制条（封面+歌词 / 纯词共用，零臃肿零缺失） -->
+            <StackPanel Grid.Row="2" Spacing="2">
+                <!-- 全宽经典小鱼播放条 + 左右精准时间 -->
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ElapsedText" Text="00:00" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Center" Width="38" />
+                    <controls:FishProgressBar x:Name="StageProgressBar" Grid.Column="1" Height="38" />
+                    <TextBlock x:Name="DurationText" Grid.Column="2" Text="00:00" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Center" HorizontalAlignment="Right" Width="38" />
+                </Grid>
+
+                <!-- 一行满血极简底栏：左(设备查看/推歌/收藏/加歌单/转存) | 中(模式/上/播/下) | 右(气泡/热评/EQ/频谱/桌面歌词/音量) -->
+                <Grid Margin="0,2,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左段：设备查看、接力推歌、收藏、加入歌单、转存 -->
+                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button x:Name="ImmersiveLookAtBtn" Click="OnOpenLookAtMenuClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="看哪台设备（仅切换查看与遥控，不推送）">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE7F5;" FontSize="13.5" Foreground="{ThemeResource TfStoneBrush}" />
+                                <TextBlock x:Name="ImmersiveOutputLabel" Text="本机" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ImmersiveHandoffBtn" Click="OnOpenHandoffMenuClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="切换输出（把这首歌接力推到其他设备）">
+                            <FontIcon Glyph="&#xEC15;" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                        <Button Click="OnFavoriteClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="收藏">
+                            <FontIcon x:Name="FavIcon" Glyph="&#xEB51;" FontSize="15" Foreground="{ThemeResource TfHeartBrush}" />
+                        </Button>
+                        <Button x:Name="ImmersiveAddToBtn" Click="OnImmersiveAddToPlaylistClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="加入歌单（在线曲目自动先下载转存）">
+                            <FontIcon Glyph="&#xE710;" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                        <Button x:Name="AcquireBtn" Click="OnAcquireClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="转存当前歌曲到曲库">
+                            <FontIcon Glyph="&#xE896;" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                    </StackPanel>
+
+                    <!-- 中段：播放模式 + 上一曲 + 圆形播放主钮 + 下一曲 -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                        <Button Click="OnCycleModeClick" Background="Transparent" BorderThickness="0" Padding="8" CornerRadius="10" ToolTipService.ToolTip="切换播放模式">
+                            <FontIcon x:Name="ModeIcon" Glyph="&#xE8EE;" FontSize="14.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                        <Button Click="OnPrevClick" Background="Transparent" BorderThickness="0" Padding="8" CornerRadius="12" ToolTipService.ToolTip="上一曲">
+                            <FontIcon Glyph="&#xE892;" FontSize="19" Foreground="{ThemeResource TfInkBrush}" />
+                        </Button>
+                        <Button
+                            Click="OnPlayPauseClick"
+                            Width="46"
+                            Height="46"
+                            Padding="0"
+                            CornerRadius="23"
+                            Background="{ThemeResource TfStoneBrush}"
+                            Foreground="{ThemeResource TfBgBrush}"
+                            BorderThickness="0"
+                            ToolTipService.ToolTip="播放 / 暂停">
+                            <FontIcon x:Name="PlayPauseIcon" Glyph="&#xE768;" FontSize="19" />
+                        </Button>
+                        <Button Click="OnNextClick" Background="Transparent" BorderThickness="0" Padding="8" CornerRadius="12" ToolTipService.ToolTip="下一曲">
+                            <FontIcon Glyph="&#xE893;" FontSize="19" Foreground="{ThemeResource TfInkBrush}" />
+                        </Button>
+                        <Button Click="OnOpenEqualizerClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="专业参量均衡器调音台">
+                            <TextBlock Text="EQ" FontSize="12" FontWeight="Bold" Foreground="{ThemeResource TfStoneBrush}" />
+                        </Button>
+                    </StackPanel>
+
+                    <!-- 右段：气泡热评开关 + 全部热评 + 频谱切换 + 桌面歌词 + 紧凑音量条 -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="BubbleToggleBtn" Click="OnToggleBubblesClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="水面热评气泡：开">
+                            <FontIcon x:Name="BubbleToggleIcon" Glyph="&#xE8BD;" FontSize="14" Foreground="{ThemeResource TfStoneBrush}" />
+                        </Button>
+                        <Button x:Name="OpenTalkSheetBtn" Click="OnOpenCommentsDrawerClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="全部网易云热评">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xE90A;" FontSize="13.5" Foreground="{ThemeResource TfInk2Brush}" />
+                                <TextBlock x:Name="CommentsBadgeText" Text="" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Button>
+                        <Button Click="OnCycleSpectrumModeClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="切换全舞台频谱（极光流体波 / 双翼声浪 / 赛博镜面柱 / 星环光晕 / 关）">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="14" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                        <Button Click="OnDesktopLyricsClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="桌面悬浮歌词 (Ctrl+D)">
+                            <TextBlock x:Name="DesktopLyricsToggleText" Text="词" FontSize="12.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                        <FontIcon Glyph="&#xE994;" FontSize="12.5" Foreground="{ThemeResource TfInk3Brush}" Margin="6,0,2,0" VerticalAlignment="Center" />
+                        <Slider x:Name="StageVolumeSlider" Width="84" Minimum="0" Maximum="100" Value="80" ValueChanged="OnVolumeChanged" VerticalAlignment="Center">
+                            <Slider.Resources>
+                                <SolidColorBrush x:Key="SliderTrackValueFill" Color="#2F7F8A" />
+                                <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#2F7F8A" />
+                                <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#2F7F8A" />
+                                <SolidColorBrush x:Key="SliderThumbBackground" Color="#2F7F8A" />
+                                <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#2F7F8A" />
+                                <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#2F7F8A" />
+                            </Slider.Resources>
+                        </Slider>
+                        <Button Click="OnOpenQueueDrawerClick" Background="Transparent" BorderThickness="0" Padding="8,6" CornerRadius="10" ToolTipService.ToolTip="播放列表 (Ctrl+Q)">
+                            <FontIcon Glyph="&#xE90B;" FontSize="14" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Grid>
+
+        <!-- 全局水面热评气泡层（置于封面之上，对齐 Web z-index: 3；空白处透明穿透，仅气泡本身响应悬停与点击） -->
+        <Canvas
+            x:Name="BubblesCanvas"
+            Width="400"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Stretch"
+            Margin="28,88,0,168"
+            Background="{x:Null}"
+            PointerEntered="OnBubblesPointerEntered"
+            PointerExited="OnBubblesPointerExited"
+            Tapped="OnBubblesBackgroundTapped" />
+    </Grid>
+</Page>

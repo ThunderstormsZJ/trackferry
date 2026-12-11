@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, setUnauthorizedHandler, type Account as AccountT, type Device, type Session, type SyncInfo } from './api';
+import { buildSessionInfo, SessionProvider } from './session';
 import { href, isLibraryCatalog, morph, readPlace, type Page, type Place } from './nav';
 import { Stage } from './stage/Stage';
 import { Login, Setup } from './pages/Auth';
 import { Home } from './pages/Home';
 import { Brand } from './components/Mark';
 import { DeskBar, Dock } from './components/Dock';
+import { ThemeButton } from './components/ThemeButton';
+import { FerryBar } from './components/FerryBar';
 import { Fish } from './components/Fish';
 import { HereSaid } from './components/HereSaid';
 import { Signature } from './components/Signature';
+import { LegacyNativeAppNotice } from './components/AppsDownload';
 import { lookAt } from './ear';
 import { TVPresence } from './components/TVPresence';
 import { monitorTV, tvTarget } from './tv';
@@ -75,8 +79,16 @@ function Inner() {
     }
   }, []);
 
-  const loadData = useCallback(async () => {
-    const [x, d] = await Promise.all([api.xiaomi(), api.devices()]);
+  const canSettings = session ? (session.can?.settings ?? true) : true;
+  const canManageAnyAlarm = session
+    ? (session.can?.alarm_devices === '*' || (Array.isArray(session.can?.alarm_devices) && session.can!.alarm_devices.length > 0))
+    : true;
+
+  const loadData = useCallback(async (admin: boolean) => {
+    const [x, d] = await Promise.all([
+      admin ? api.xiaomi() : Promise.resolve({ account: { linked: true, relink_required: false } as AccountT }),
+      api.devices(),
+    ]);
     setData({ account: x.account, devices: d.devices, takeoverSupported: d.takeover_supported });
     return { account: x.account, devices: d.devices };
   }, []);
@@ -100,18 +112,19 @@ function Inner() {
 
   useEffect(() => {
     if (!session?.authenticated) return;
-    loadData()
+    const admin = session.can?.settings ?? true;
+    loadData(admin)
       .then(({ account, devices }) => {
         if (readPlace()) return;
         // Fresh install: walk through the setup. Otherwise land on the stage.
         let skipped = false;
         try { skipped = localStorage.getItem('trackferry.skip-xiaomi') === '1'; } catch { /* no storage: ask again */ }
-        const p: Place = { page: !account.linked && devices.length === 0 && !skipped ? 'welcome' : 'home' };
+        const p: Place = { page: admin && !account.linked && devices.length === 0 && !skipped ? 'welcome' : 'home' };
         history.replaceState(null, '', href(p));
         setPlace(p);
       })
       .catch((e) => setFatal((e as ApiError).message));
-  }, [session?.authenticated, loadData]);
+  }, [session?.authenticated, session?.can?.settings, loadData]);
 
   const navigate = useCallback((p: Place, from?: Element | null, scan = false) => {
     const direct = !from && (isLibraryCatalog(p) || isLibraryCatalog(readPlace()));
@@ -132,10 +145,10 @@ function Inner() {
     return () => clearTimeout(t);
   }, [!data]); // eslint-disable-line react-hooks/exhaustive-deps
   const relink = useCallback(() => navigate({ page: 'account' }, null, true), [navigate]);
-  const refresh = useCallback(async () => { await loadData(); }, [loadData]);
+  const refresh = useCallback(async () => { await loadData(canSettings); }, [loadData, canSettings]);
 
-  useEffect(() => { if (session?.authenticated) return monitorTV(); }, [session?.authenticated]);
-  useEffect(() => { if (session?.authenticated) seedPublicURL(); }, [session?.authenticated]);
+  useEffect(() => { if (session?.authenticated && canSettings) return monitorTV(); }, [session?.authenticated, canSettings]);
+  useEffect(() => { if (session?.authenticated && canSettings) seedPublicURL(); }, [session?.authenticated, canSettings]);
 
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
@@ -157,7 +170,7 @@ function Inner() {
   }
   if (!session) return <div className="boot"><Fish mood="searching" /></div>;
   if (session.setup_required) return <Setup onDone={loadSession} />;
-  if (!session.authenticated) return <Login onDone={loadSession} />;
+  if (!session.authenticated) return <Login onDone={loadSession} multiUser={!!session.multi_user} />;
   if (!data || !place) return <div className="boot"><Fish mood="searching" /></div>;
 
   const logout = async () => {
@@ -167,27 +180,38 @@ function Inner() {
   };
   const onDevices = (devices: Device[], sync?: SyncInfo) =>
     setData((d) => (d ? { ...d, devices, account: sync ? { ...d.account, last_sync: sync, relink_required: sync.outcome === 'relink_required' } : d.account } : d));
-  const needsAttention = data.account.relink_required || !data.account.linked;
+  const needsAttention = canSettings && (data.account.relink_required || !data.account.linked);
+  const visibleTabs = tabs.filter((t) => {
+    if (canSettings) return true;
+    if (t.page === 'flow' || t.page === 'tv') return false;
+    if (t.page === 'speakers' && !canManageAnyAlarm) return false;
+    return true;
+  });
+  const _info = buildSessionInfo(session);
+  void _info;
 
   return (
+    <SessionProvider session={session}>
     <div className={`shell at-${place.page}`}>
       <header className={`topbar ${scrolled ? 'solid' : ''}`}>
         <a className="brand" href="#/home" aria-label="TrackFerry" onClick={(e) => { e.preventDefault(); navigate({ page: 'home' }); }}><Brand /></a>
-        <TVPresence place={place} navigate={navigate} pairing={pairing} setPairing={setPairing} />
+        {canSettings && <TVPresence place={place} navigate={navigate} pairing={pairing} setPairing={setPairing} />}
         {place.page !== 'welcome' && (
           <>
           {(['flow', 'say', 'speakers', 'account', 'tv', 'partners'] as Page[]).includes(place.page) && <button type="button" className="crumb glass" onClick={() => navigate({ page: place.page === 'partners' ? 'account' : 'more' })}><svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><path d="M8.5 1.5 2 8l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{place.page === 'partners' ? '设置' : '更多'}</button>}
           <nav className="tabs" aria-label="主导航">
-            {tabs.map((t) => (
+            {visibleTabs.map((t) => (
               <a key={t.page} href={href(t)} aria-current={place.page === t.page ? 'page' : undefined} onClick={(e) => { e.preventDefault(); navigate({ page: t.page }); }}>
-                {t.label}{t.page === 'account' && needsAttention && <span className="dot" aria-label="需要处理" />}
+                {t.page === 'speakers' && !canSettings ? '闹钟' : t.label}{t.page === 'account' && needsAttention && <span className="dot" aria-label="需要处理" />}
               </a>
             ))}
+            <ThemeButton variant="tab" />
           </nav>
           </>
         )}
       </header>
       <main className="content">
+        <LegacyNativeAppNotice onOpenProxy={() => navigate({ page: 'account' })} />
         {place.page === 'welcome' && got.welcome && (
           <got.welcome.Onboarding
             initialStep={data.account.linked && !data.account.relink_required ? 1 : 0}
@@ -197,21 +221,23 @@ function Inner() {
         {place.page === 'home' && <Home devices={data.devices} navigate={navigate} onRelink={relink} />}
         {place.page === 'search' && got.search && <got.search.Search devices={data.devices} navigate={navigate} />}
         {place.page === 'more' && got.more && <got.more.More navigate={navigate} dot={needsAttention} />}
-        {place.page === 'flow' && got.flow && <got.flow.FlowPage key={place.id ?? ''} id={place.id} devices={data.devices} />}
+        {place.page === 'flow' && (canSettings ? (got.flow && <got.flow.FlowPage key={place.id ?? ''} id={place.id} devices={data.devices} />) : <div className="empty"><p>这需要管理员来做。</p></div>)}
         {place.page === 'say' && got.say && <got.say.Say navigate={navigate} />}
         {place.page === 'library' && got.library && <got.library.Library place={place} devices={data.devices} navigate={navigate} />}
         {place.page === 'speakers' && got.speakers && <got.speakers.Speakers account={data.account} devices={data.devices} takeoverSupported={data.takeoverSupported} onDevices={onDevices} onRescan={relink} />}
         {place.page === 'charts' && got.charts && <got.charts.Charts at={place.id} devices={data.devices} navigate={navigate} />}
         {place.page === 'partners' && got.partners && <got.partners.Partners navigate={navigate} />}
-        {place.page === 'tv' && got.tv && <got.tv.TVDevices onPair={() => setPairing(true)} />}
+        {place.page === 'tv' && (canSettings ? (got.tv && <got.tv.TVDevices onPair={() => setPairing(true)} />) : <div className="empty"><p>这需要管理员来做。</p></div>)}
         {place.page === 'account' && got.account && (
-          <got.account.Account key={String(scanOnAccount)} account={data.account} build={session.build} startScanning={scanOnAccount} onChanged={refresh} onLogout={logout} />
+          <got.account.Account key={String(scanOnAccount)} account={data.account} devices={data.devices} build={session.build} startScanning={scanOnAccount} onChanged={refresh} onLogout={logout} />
         )}
       </main>
       <HereSaid />
+      <FerryBar />
       {place.page !== 'welcome' && <Dock page={place.page} devices={data.devices} navigate={navigate} dot={needsAttention} />}
       <DeskBar page={place.page} devices={data.devices} navigate={navigate} />
       {place.page !== 'account' && place.page !== 'search' && place.page !== 'more' && <footer className="colophon"><Signature /></footer>}
     </div>
+    </SessionProvider>
   );
 }

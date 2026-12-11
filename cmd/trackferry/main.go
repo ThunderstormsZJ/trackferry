@@ -303,6 +303,8 @@ func serve() error {
 	if err := writable(cfg.DataDir); err != nil {
 		return err
 	}
+	logRing := logx.NewRing(1000, filepath.Join(cfg.DataDir, "events.jsonl"))
+	log = logx.NewWithRing(os.Stdout, os.Getenv("TRACKFERRY_LOG"), os.Getenv("TRACKFERRY_DEBUG") != "", logRing)
 	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "trackferry.db"))
 	if err != nil {
 		return err
@@ -777,8 +779,14 @@ func serve() error {
 		dispatcher.Drop(dev) // a song sent by hand ends a list
 		dispatcher.Remember(dev, title, artist, track, "")
 	}
+	alarmSvc := setupAlarms(ctx, cfg.DataDir, cfg.HolidayURL, st, xm, engine, dispatcher, router, lib, shelf, streams, hub, log)
 	obs.Follows = dispatcher.Follows
-	obs.OnCommand(dispatcher.OnCommand)
+	obs.OnCommand(func(ctx context.Context, c store.Command, hardware, mode string) {
+		if in := intent.Parse(c.Query); in.Kind == intent.KindControl && in.Control == "stop" {
+			alarmSvc.DismissByVoice(c.DeviceID)
+		}
+		dispatcher.OnCommand(ctx, c, hardware, mode)
+	})
 	obs.OnOther = func(id string, r xiaomi.Record) {
 		if slices.Contains(r.AnswerTypes, "AUDIO") {
 			dispatcher.Forget(id)
@@ -786,7 +794,12 @@ func serve() error {
 		if intent.Volume(r.Query) {
 			go engine.Turned(ctx, id)
 		}
-		engine.Hear(id, takeover.Heard{Stop: intent.Silences(r.Query), Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)})
+		stop := intent.Silences(r.Query)
+		if alarmSvc.IsRinging(id) && (stop || intent.IsAlarmDismiss(r.Query)) {
+			alarmSvc.DismissByVoice(id)
+			stop = true
+		}
+		engine.Hear(id, takeover.Heard{Stop: stop, Audio: slices.Contains(r.AnswerTypes, "AUDIO"), Answer: utf8.RuneCountInString(r.Answer)})
 	}
 	voiceAI, err := aimode.New(filepath.Join(private, "ai-mode.json"), xm, streams, st.Device)
 	if err != nil {
@@ -811,7 +824,8 @@ func serve() error {
 	if runtime.GOOS == "linux" && checker.Image != "ffmpeg" {
 		checker.Installer = &update.Installer{Data: cfg.DataDir, Backup: st.Backup, Restart: func() { close(restart) }}
 	}
-	checker.SetTVDir(filepath.Join(update.Dir(cfg.DataDir), "tv"))
+	checker.SetClientAppDir(filepath.Join(cfg.DataDir, "apps"))
+	checker.MigrateLegacyTVCache(filepath.Join(update.Dir(cfg.DataDir), "tv"))
 	go checker.Run(ctx)
 	fund := &funding.Keeper{Client: checker.Client, Enabled: cfg.UpdateCheck, File: filepath.Join(update.Dir(cfg.DataDir), "funding.json"), Log: log}
 	atHome := home.New(home.Source{Hub: hub, Devices: st.Devices, Pending: st.PendingVolumes, Status: xm.PlayStatus,
@@ -832,7 +846,7 @@ func serve() error {
 	options := api.Options{
 		Config: cfg, DeployURL: deployURL, Store: st, Token: token, SetupCodePath: setupCodePath, Packaged: os.Getenv("TRACKFERRY_PACKAGED") != "", AI: voiceAI,
 		Build: api.Build{Version: version, Commit: commit}, Boot: boot,
-		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, Update: checker, Funding: fund, SetupLog: showCode,
+		Xiaomi: xm, Observer: obs, Engine: engine, Stream: streams, Library: lib, NetCovers: covers, Fill: filler, Cache: kept, Spaces: spaces, Space: budget, TranscodeData: mp3Data, TranscodeCache: mp3Cache, SongsAt: songsAt, CacheDisk: cacheDisk, PackageCache: pkgCache, Router: router, Lists: shelf, Subsonic: servers, Acquire: acq, MediaServers: []api.MediaServer{navidrome, jellyfin, emby}, Feiniu: fn, Netease: netease, Hooks: pushes, Comments: &comments.Service{Client: client}, Live: hub, Home: atHome, Played: played, Dispatcher: dispatcher, Web: webui.Handler(), Log: log, LogRing: logRing, Alarms: alarmSvc, Update: checker, Funding: fund, SetupLog: showCode,
 	}
 	if tvEndpoint != nil {
 		defer tvEndpoint.Close()
@@ -954,7 +968,12 @@ func serve() error {
 	}
 	srv.MarkReady()
 	if tvEndpoint != nil {
-		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), log)
+		serverID, _ := st.ServerID(ctx)
+		mainPort := 18561
+		if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+			mainPort = tcpAddr.Port
+		}
+		stopTV := tvEndpoint.serve(ctx, srv.TVHandler(), serverID, mainPort, log)
 		defer stopTV()
 	}
 	time.AfterFunc(update.Settle, func() {

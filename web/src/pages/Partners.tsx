@@ -25,7 +25,20 @@ const tiers = [
 ] as const;
 const tierOf = (amount: number) => tiers.find((t) => amount >= t.at)!;
 const FOUNDERS = 50; // the first ones aboard keep a mark of their own
-const STEP = 48; // cards drawn at a time, so a long list stays light
+const PAGE_SIZE = 12; // cards per page on the wall, keeping long lists fast and browsable
+
+/** Build compact pagination items like [1, '…', 4, 5, 6, '…', 12]. */
+function pageWindow(current: number, total: number): Array<number | '…'> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const out: Array<number | '…'> = [1];
+  const left = Math.max(2, current - 1);
+  const right = Math.min(total - 1, current + 1);
+  if (left > 2) out.push('…');
+  for (let p = left; p <= right; p++) out.push(p);
+  if (right < total - 1) out.push('…');
+  out.push(total);
+  return out;
+}
 
 interface Mate extends Partner { rank: number; boarded: number; tier: (typeof tiers)[number] }
 
@@ -192,11 +205,11 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
   const { f, failed } = useFunding();
   const [q, setQ] = useState('');
   const [by, setBy] = useState<'amount' | 'boarded'>('amount');
-  const [shown, setShown] = useState(STEP);
+  const [page, setPage] = useState(1);
   const [pick, setPick] = useState<Mate | null>(null);
   const [join, setJoin] = useState(false);
   const joinRef = useRef<HTMLDivElement>(null);
-  const more = useRef<HTMLLIElement>(null);
+  const wallHeadRef = useRef<HTMLDivElement>(null);
 
   const mates = useMemo<Mate[]>(() => {
     const list = f?.partners ?? [];
@@ -215,14 +228,19 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
     return list;
   }, [mates, q, by, top.length]);
 
-  useEffect(() => setShown(STEP), [q, by]);
-  useEffect(() => {
-    const el = more.current;
-    if (!el) return;
-    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) setShown((n) => n + STEP); }, { rootMargin: '600px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [wall, shown]);
+  useEffect(() => setPage(1), [q, by]);
+  const totalPages = Math.max(1, Math.ceil(wall.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return wall.slice(start, start + PAGE_SIZE);
+  }, [wall, safePage]);
+  const turnPage = (next: number) => {
+    const target = Math.max(1, Math.min(totalPages, next));
+    if (target === safePage) return;
+    setPage(target);
+    wallHeadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const back = () => navigate({ page: 'account' });
   return (
@@ -232,6 +250,10 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
         <button type="button" className="pt-back glass" onClick={back}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>设置
         </button>
+        <a className="pt-claim glass" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+          凭单号修改我的名片
+        </a>
       </nav>
 
       <header className="pt-hero">
@@ -275,7 +297,7 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
 
       {mates.length > top.length && (
         <section className="pt-sec" aria-label="全部同路人">
-          <div className="pt-wall-head">
+          <div className="pt-wall-head" ref={wallHeadRef}>
             <h2 className="pt-h"><span>光荣墙</span><small>{total} 位，一个不落</small></h2>
             <div className="pt-tools">
               {mates.length > 12 && (
@@ -291,9 +313,22 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
             </div>
           </div>
           <ul className="pt-wall">
-            {wall.slice(0, shown).map((m) => <Card key={m.id} m={m} onPick={setPick} />)}
-            {shown < wall.length && <li ref={more} className="pt-more" aria-hidden="true" />}
+            {pageItems.map((m) => <Card key={m.id} m={m} onPick={setPick} />)}
           </ul>
+          {totalPages > 1 && (
+            <nav className="pt-pager" aria-label="光荣墙分页">
+              <button type="button" className="pt-page-step" disabled={safePage <= 1} onClick={() => turnPage(safePage - 1)}>上一页</button>
+              <div className="pt-page-nums">
+                {pageWindow(safePage, totalPages).map((item, idx) =>
+                  item === '…'
+                    ? <span key={`gap-${idx}`} className="pt-page-gap" aria-hidden="true">…</span>
+                    : <button key={item} type="button" className="num" aria-current={item === safePage ? 'page' : undefined} onClick={() => turnPage(item)}>{item}</button>,
+                )}
+              </div>
+              <span className="pt-page-summary num">{safePage} / {totalPages}</span>
+              <button type="button" className="pt-page-step" disabled={safePage >= totalPages} onClick={() => turnPage(safePage + 1)}>下一页</button>
+            </nav>
+          )}
           {q && wall.length === 0 && <p className="pt-empty">没找到「{q}」。名字可能打了码，试试留言里的字。</p>}
           {total > mates.length && <p className="pt-note">另有 {total - mates.length} 位没有出现在名单上，心意一样记着。</p>}
         </section>
@@ -317,7 +352,23 @@ export function Partners({ navigate }: { navigate: (p: Place) => void }) {
             <ol className="pt-steps">
               <li><b>扫码赞赏</b><small>多少都是心意，V50 随缘。</small></li>
               <li><b>留一句话</b><small>想留在船上的名字和想说的话，写在赞赏留言里。</small></li>
-              <li><b>登船</b><small>记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />想换头像、名字或补一句留言，<a href={qqGroup} target="_blank" rel="noreferrer">一键加 QQ 群</a>（群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span>）找作者就行。</small></li>
+              <li>
+                <b>登船</b>
+                <small>
+                  记上之后，你会出现在这面墙上，还有一张自己的登船证。<br />
+                  想换头像、名字或补一句留言，可直接 <a className="pt-claim-link" href="https://tfapi.iuio.de/claim" target="_blank" rel="noreferrer">凭收款单号自助修改一次</a>，或进 QQ 群（群号 <span className="num" style={{ userSelect: 'all' }}>126231567</span>）找作者。
+                </small>
+                <a className="pt-qq-badge" href={qqGroup} target="_blank" rel="noreferrer" aria-label="一键加入 QQ 交流群">
+                  <span className="pt-qq-ico">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.395 15.035a39.548 39.548 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a38.97 38.97 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.3-.778-.483-.356-1.234-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673z" /></svg>
+                    QQ 交流群
+                  </span>
+                  <span className="pt-qq-go">
+                    一键加群
+                    <svg className="pt-qq-arr" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" /></svg>
+                  </span>
+                </a>
+              </li>
             </ol>
           </div>
         </div></div>

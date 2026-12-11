@@ -1,0 +1,201 @@
+<Page
+    x:Class="TrackFerry.Desktop.Pages.LibraryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:TrackFerry.Desktop.Controls"
+    xmlns:models="using:TrackFerry.CoreBridge.Models"
+    xmlns:pages="using:TrackFerry.Desktop.Pages"
+    Background="Transparent">
+
+    <Grid Padding="32,10,32,108" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部标题、筛选框与全部播放 -->
+        <Grid ColumnSpacing="12">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="PageHeading" Text="全部曲库" FontSize="24" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                <TextBlock x:Name="PageSubHeading" Text="本地镜像秒级排序 · 跨库去重 · 缺歌一键转存" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="10">
+                <TextBox
+                    x:Name="LocalFilterBox"
+                    Width="220"
+                    PlaceholderText="筛选曲名 / 歌手 / 拼音首字母..."
+                    TextChanged="OnFilterTextChanged" />
+                <Button Content="播放全部" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" CornerRadius="12" Padding="14,7" Click="OnPlayAllClick" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 高级编辑级无框底线 Tab 栏（告别廉价药丸） -->
+        <Border Grid.Row="1" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal" Spacing="22">
+                <Button x:Name="TabWallBtn" Content="曲库" Tag="wall" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabAllBtn" Content="全部歌曲" Tag="tracks" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabAlbumsBtn" Content="专辑" Tag="albums" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabArtistsBtn" Content="歌手" Tag="artists" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabPlaylistsBtn" Content="歌单" Tag="playlists" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabFavoritesBtn" Content="我的收藏" Tag="favorites" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+                <Button x:Name="TabMissingBtn" Content="缺歌清单" Tag="missing" Click="OnSubTabClick" Background="Transparent" Padding="2,6,2,8" FontSize="14" CornerRadius="0" />
+            </StackPanel>
+        </Border>
+
+        <!-- 主内容切换：特色唱片墙首屏 / 曲目表格 / 专辑 / 歌手 / 歌单 / 缺歌清单 -->
+        <Grid Grid.Row="2">
+            <!-- 1:1 Web Library Front：倾斜三行流动唱片封面墙 + 换一批 + 随手翻到的 + 收藏/歌单/歌手货架 -->
+            <ScrollViewer x:Name="WallFrontScroll" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="24" Padding="0,0,0,16">
+                    <controls:AlbumWallControl x:Name="FeaturedAlbumWall" />
+
+                    <!-- 1:1 Web .redraw：换一批（同时刷新倾斜墙面与随手翻到的随机曲目） -->
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
+                        <Button Click="OnWallRedrawClick" CornerRadius="14" Padding="16,6" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE72C;" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" />
+                                <TextBlock Text="换一批" FontSize="12.5" Foreground="{ThemeResource TfInkBrush}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- 1:1 Web：随手翻到的（桌面宽屏 2x3 双列紧凑音轨网格） -->
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="随手翻到的" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                                <Button Content="换一换" Click="OnWallRedrawPicksClick" CornerRadius="11" Padding="11,4" FontSize="12" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" />
+                            </StackPanel>
+                            <Button Content="播放这几首" Click="OnWallPlayRandomPicksClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfStoneBrush}" />
+                        </Grid>
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel x:Name="WallRandomPicksLeft" Spacing="8" />
+                            <StackPanel x:Name="WallRandomPicksRight" Grid.Column="1" Spacing="8" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- 收藏的货架（桌面宽屏 2x3 双列紧凑音轨网格） -->
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <TextBlock Text="收藏的" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                                <TextBlock x:Name="WallFavCountText" Text="0" FontSize="13" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+                                <Button Content="播放收藏" Click="OnWallPlayFavsClick" CornerRadius="11" Padding="12,4" FontSize="12" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" />
+                            </StackPanel>
+                            <Button Content="看全部" Tag="favorites" Click="OnWallJumpTabClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Grid>
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel x:Name="WallFavPreviewLeft" Spacing="8" />
+                            <StackPanel x:Name="WallFavPreviewRight" Grid.Column="1" Spacing="8" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- 歌单货架 -->
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <TextBlock Text="歌单" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                                <TextBlock x:Name="WallPlaylistCountText" Text="0" FontSize="13" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+                                <Button Content="新建歌单" Click="OnWallCreatePlaylistClick" CornerRadius="11" Padding="11,4" FontSize="12" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" />
+                            </StackPanel>
+                            <Button Content="看全部" Tag="playlists" Click="OnWallJumpTabClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Grid>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="WallPlaylistsRail" Orientation="Horizontal" Spacing="16" />
+                        </ScrollViewer>
+                    </StackPanel>
+
+                    <!-- 歌手货架 -->
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <TextBlock Text="歌手" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                            <Button Content="看全部" Tag="artists" Click="OnWallJumpTabClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                        </Grid>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="WallArtistsRail" Orientation="Horizontal" Spacing="18" />
+                        </ScrollViewer>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <pages:TrackTableView x:Name="TrackTable" Visibility="Collapsed" />
+
+            <GridView
+                x:Name="AlbumsGridView"
+                Visibility="Collapsed"
+                IsItemClickEnabled="True"
+                ContainerContentChanging="OnAlbumGridContainerChanging"
+                ItemClick="OnAlbumClicked">
+                <GridView.ItemTemplate>
+                    <DataTemplate x:DataType="models:AlbumItem">
+                        <StackPanel Width="182" Margin="6,6,14,14" Spacing="7">
+                            <Border Width="182" Height="182" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                                <Image x:Name="LibAlbumCover" Stretch="UniformToFill" />
+                            </Border>
+                            <TextBlock Text="{x:Bind Title}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" Margin="2,2,2,0" />
+                            <TextBlock Text="{x:Bind ArtistName}" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextTrimming="CharacterEllipsis" Margin="2,0,2,0" />
+                        </StackPanel>
+                    </DataTemplate>
+                </GridView.ItemTemplate>
+            </GridView>
+
+            <GridView
+                x:Name="ArtistsGridView"
+                Visibility="Collapsed"
+                IsItemClickEnabled="True"
+                ContainerContentChanging="OnArtistGridContainerChanging"
+                ItemClick="OnArtistClicked">
+                <GridView.ItemTemplate>
+                    <DataTemplate x:DataType="models:ArtistItem">
+                        <StackPanel Width="168" Margin="8,8,14,16" Spacing="8" HorizontalAlignment="Center">
+                            <Border Width="136" Height="136" CornerRadius="68" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" HorizontalAlignment="Center">
+                                <Image x:Name="LibArtistAvatar" Stretch="UniformToFill" />
+                            </Border>
+                            <TextBlock Text="{x:Bind Name}" FontSize="14.5" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </DataTemplate>
+                </GridView.ItemTemplate>
+            </GridView>
+
+            <GridView
+                x:Name="PlaylistsGridView"
+                Visibility="Collapsed"
+                IsItemClickEnabled="True"
+                ContainerContentChanging="OnPlaylistGridContainerChanging"
+                ItemClick="OnPlaylistClicked">
+                <GridView.ItemTemplate>
+                    <DataTemplate x:DataType="models:PlaylistItem">
+                        <StackPanel Width="182" Margin="6,6,14,14" Spacing="7">
+                            <Border Width="182" Height="182" CornerRadius="14" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                                <Image x:Name="LibPlaylistCover" Stretch="UniformToFill" />
+                            </Border>
+                            <TextBlock Text="{x:Bind Name}" FontSize="14" FontWeight="SemiBold" Foreground="{ThemeResource TfInkBrush}" TextTrimming="CharacterEllipsis" Margin="2,2,2,0" />
+                            <TextBlock Text="{x:Bind Description}" FontSize="12" Foreground="{ThemeResource TfInk2Brush}" TextTrimming="CharacterEllipsis" Margin="2,0,2,0" />
+                        </StackPanel>
+                    </DataTemplate>
+                </GridView.ItemTemplate>
+            </GridView>
+
+            <!-- 缺歌清单面板（对应 Web #/library/missing） -->
+            <ScrollViewer x:Name="MissingScrollView" Visibility="Collapsed">
+                <StackPanel x:Name="MissingListStack" Spacing="10" Padding="0,4,6,12" />
+            </ScrollViewer>
+
+            <StackPanel x:Name="LoadingPanel" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Margin="0,0,0,96" MaxWidth="360">
+                <ProgressRing x:Name="LoadingRing" IsActive="False" Width="32" Height="32" />
+                <TextBlock Text="正在读取曲库…" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{ThemeResource TfInkBrush}" />
+                <TextBlock x:Name="LoadingHintText" FontSize="12.5" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TfInk3Brush}" Visibility="Collapsed" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Page>

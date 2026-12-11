@@ -1,0 +1,125 @@
+using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
+using TrackFerry.Desktop.Design;
+using TrackFerry.Desktop.Services;
+using Windows.ApplicationModel.Activation;
+
+namespace TrackFerry.Desktop;
+
+public partial class App : Application
+{
+    private MainWindow? _mainWindow;
+
+    public App()
+    {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            WriteCrashLog("AppDomain.UnhandledException", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            WriteCrashLog("TaskScheduler.UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
+
+        try
+        {
+            InitializeComponent();
+        }
+        catch (Exception ex)
+        {
+            WriteCrashLog("App.InitializeComponent", ex);
+            throw;
+        }
+
+        UnhandledException += OnUnhandledException;
+    }
+
+    protected override async void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
+    {
+        try
+        {
+            // T10：单实例注册与 JumpList 参数重定向，避免点击任务栏 JumpList 重复新开窗口
+            var mainInstance = AppInstance.FindOrRegisterForKey("TrackFerry.Desktop.Main");
+            if (!mainInstance.IsCurrent)
+            {
+                try
+                {
+                    await mainInstance.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs());
+                }
+                catch { }
+                Exit();
+                return;
+            }
+            mainInstance.Activated += OnAppInstanceActivated;
+
+            AppServices.Instance.ThemeManager.ApplyPreset(
+                AppServices.Instance.ThemeManager.ResolvePreset(),
+                persistPreset: false);
+
+            _mainWindow = new MainWindow();
+            _mainWindow.Activate();
+
+            var cmdLine = string.Join(" ", Environment.GetCommandLineArgs());
+
+            // 未配置进连接页；已配置但暂时连不上保持真实离线态并后台定时重连；正式版不提供演示假数据入口
+            var startup = await AppServices.Instance.InitOnLaunchAsync();
+            if (startup == AppServices.StartupResolution.NeedsConnection)
+            {
+                _mainWindow.ShowLoginGate();
+            }
+            else if (startup == AppServices.StartupResolution.OfflineReconnectScheduled)
+            {
+                _mainWindow.ShowToast("服务器暂不可达，已保持离线状态并在后台尝试重连");
+            }
+
+            await HandleActionArgumentsAsync(cmdLine);
+        }
+        catch (Exception ex)
+        {
+            WriteCrashLog("App.OnLaunched", ex);
+            throw;
+        }
+    }
+
+    private void OnAppInstanceActivated(object? sender, AppActivationArguments e)
+    {
+        var rawArgs = e.Data is ILaunchActivatedEventArgs launch ? launch.Arguments : "";
+        _mainWindow?.DispatcherQueue.TryEnqueue(async () =>
+        {
+            AppServices.Instance.ShowMainWindow();
+            await HandleActionArgumentsAsync(rawArgs);
+        });
+    }
+
+    private async Task HandleActionArgumentsAsync(string? rawArgs)
+    {
+        if (string.IsNullOrWhiteSpace(rawArgs)) return;
+        if (rawArgs.Contains("--action=playpause", StringComparison.OrdinalIgnoreCase))
+        {
+            await AppServices.Instance.PlaybackStore.TogglePlayPauseAsync();
+        }
+        else if (rawArgs.Contains("--action=immersive", StringComparison.OrdinalIgnoreCase))
+        {
+            _mainWindow?.OpenImmersiveOverlay("lyrics");
+        }
+    }
+
+    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        WriteCrashLog("Application.UnhandledException", e.Exception);
+        e.Handled = true;
+    }
+
+    private static void WriteCrashLog(string stage, Exception? ex)
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "startup.log");
+            var msg = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] [{stage}] {ex}\n\n";
+            File.AppendAllText(path, msg);
+        }
+        catch
+        {
+            // 忽略写日志异常
+        }
+    }
+}

@@ -1,0 +1,236 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using TrackFerry.CoreBridge.Models;
+using TrackFerry.Desktop.Services;
+using TrackFerry.Desktop.ViewModels;
+
+namespace TrackFerry.Desktop.Pages;
+
+public sealed partial class TrackTableView : UserControl
+{
+    private readonly AppServices _services = AppServices.Instance;
+    public LibraryViewModel ViewModel { get; } = new();
+
+    public string? SourcePlaylistId { get; set; }
+
+    public event EventHandler<TrackItem>? CommentsRequested;
+
+    public TrackTableView()
+    {
+        InitializeComponent();
+        TracksListView.ItemsSource = ViewModel.DisplayedTracks;
+        SizeChanged += OnViewSizeChanged;
+    }
+
+    public void BindTracks(IReadOnlyList<TrackItem> tracks, string? playlistId = null)
+    {
+        SourcePlaylistId = playlistId;
+        ViewModel.LoadExplicitTracks(tracks);
+        UpdateSortHeaders();
+    }
+
+    public void SetFilter(string query) => ViewModel.SetFilter(query);
+
+    private void OnContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || args.Item is not TrackItem track) return;
+        if (args.ItemContainer?.ContentTemplateRoot is DependencyObject root)
+        {
+            var img = FindDescendant<Image>(root, "RowCoverImage");
+            if (img is not null)
+            {
+                img.Source = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title, args.ItemIndex);
+            }
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject parent, string name) where T : FrameworkElement
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T fe && fe.Name == name) return fe;
+            var found = FindDescendant<T>(child, name);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private void OnViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = e.NewSize.Width < 760;
+        AlbumHeaderCol.Width = compact ? new GridLength(0) : new GridLength(1.3, GridUnitType.Star);
+        AlbumHeaderButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OnSortTitleClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.Title);
+    private void OnSortArtistClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.Artist);
+    private void OnSortAlbumClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.Album);
+    private void OnSortSpecClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.AudioSpec);
+    private void OnSortDurationClick(object sender, RoutedEventArgs e) => ToggleSort(TrackSortColumn.Duration);
+
+    private void ToggleSort(TrackSortColumn col)
+    {
+        ViewModel.ToggleSort(col);
+        UpdateSortHeaders();
+    }
+
+    private void UpdateSortHeaders()
+    {
+        string Mark(TrackSortColumn col, string label)
+        {
+            if (ViewModel.SortColumn != col) return label;
+            return ViewModel.SortDescending ? $"{label} ↓" : $"{label} ↑";
+        }
+
+        TitleHeaderText.Text = Mark(TrackSortColumn.Title, "曲名");
+        ArtistHeaderText.Text = Mark(TrackSortColumn.Artist, "歌手");
+        AlbumHeaderText.Text = Mark(TrackSortColumn.Album, "专辑");
+        SpecHeaderText.Text = Mark(TrackSortColumn.AudioSpec, "音质");
+        DurationHeaderText.Text = Mark(TrackSortColumn.Duration, "操作 / 时长");
+    }
+
+    private async void OnRowAddToPlaylistClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem track || _services.MainWindow is null) return;
+        var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        var flyout = new MenuFlyout();
+        foreach (var pl in playlists)
+        {
+            var target = pl;
+            var item = new MenuFlyoutItem { Text = $"{target.Name}（{target.DisplayTrackCount} 首）" };
+            item.Click += async (_, _) => await _services.MainWindow.AddTrackToPlaylistWithDownloadAsync(track, target);
+            flyout.Items.Add(item);
+        }
+        flyout.ShowAt(fe);
+    }
+
+    private async void OnRowPushSpeakerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not TrackItem track) return;
+        var targets = await _services.ActiveRepository.GetOutputTargetsAsync();
+        var flyout = new MenuFlyout();
+        foreach (var target in targets)
+        {
+            var t = target;
+            var item = new MenuFlyoutItem { Text = t.Kind == OutputTargetKind.LocalDesktop ? $"在本机播放" : $"推送到 {t.Name}" };
+            item.Click += async (_, _) =>
+            {
+                if (t.Kind == OutputTargetKind.LocalDesktop)
+                {
+                    await _services.PlaybackStore.SelectOutputTargetAsync(t);
+                    var idx = ViewModel.DisplayedTracks.IndexOf(track);
+                    await _services.PlaybackStore.PlayQueueAsync(ViewModel.DisplayedTracks.ToList(), Math.Max(0, idx), SourcePlaylistId);
+                }
+                else
+                {
+                    var ok = await _services.PlaybackStore.PushQueueToTargetAsync(t, new[] { track }, 0);
+                    _services.MainWindow?.ShowToast(ok ? $"已将《{track.Title}》推送至 {t.Name}" : $"推送至 {t.Name} 失败");
+                }
+            };
+            flyout.Items.Add(item);
+        }
+        flyout.ShowAt(fe);
+    }
+
+    private async void OnListDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (TracksListView.SelectedItem is TrackItem selected)
+        {
+            var idx = ViewModel.DisplayedTracks.IndexOf(selected);
+            if (idx >= 0)
+            {
+                await _services.PlaybackStore.PlayQueueAsync(ViewModel.DisplayedTracks.ToList(), idx, SourcePlaylistId);
+            }
+        }
+    }
+
+    private void OnDragItemsStarting(object sender, DragItemsStartingEventArgs e)
+    {
+        var ids = e.Items.OfType<TrackItem>().Select(t => t.Id).ToList();
+        if (ids.Count > 0)
+        {
+            e.Data.SetText(string.Join(",", ids));
+            e.Data.Properties["TrackIds"] = ids;
+        }
+    }
+
+    private async void OnListRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && fe.DataContext is TrackItem clicked)
+        {
+            if (!TracksListView.SelectedItems.Contains(clicked))
+            {
+                TracksListView.SelectedItem = clicked;
+            }
+        }
+
+        var selected = TracksListView.SelectedItems.OfType<TrackItem>().ToList();
+        if (selected.Count == 0) return;
+
+        var primary = selected[0];
+        var flyout = new MenuFlyout();
+
+        var playNow = new MenuFlyoutItem { Text = selected.Count > 1 ? $"立即播放已选 {selected.Count} 首" : "立即播放" };
+        playNow.Click += async (_, _) => await _services.PlaybackStore.PlayQueueAsync(selected, 0, SourcePlaylistId);
+        flyout.Items.Add(playNow);
+
+        var playNext = new MenuFlyoutItem { Text = "下一首播放" };
+        playNext.Click += (_, _) =>
+        {
+            for (var i = selected.Count - 1; i >= 0; i--)
+                _services.PlaybackStore.EnqueueNext(selected[i]);
+            _services.MainWindow?.ShowToast($"已将 {selected.Count} 首加入下一首播放");
+        };
+        flyout.Items.Add(playNext);
+
+        var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        if (playlists.Count > 0 && _services.MainWindow is not null)
+        {
+            var addSub = new MenuFlyoutSubItem
+            {
+                Text = selected.Count > 1
+                    ? $"加入歌单（已选 {selected.Count} 首，在线自动先下载）"
+                    : "加入歌单（在线自动先下载）"
+            };
+            foreach (var pl in playlists)
+            {
+                var target = pl;
+                var plItem = new MenuFlyoutItem { Text = target.Name };
+                plItem.Click += async (_, _) =>
+                {
+                    // T9：多选时依次提交全部选中曲目，而非只提交第一首
+                    foreach (var track in selected)
+                    {
+                        await _services.MainWindow.AddTrackToPlaylistWithDownloadAsync(track, target);
+                    }
+                };
+                addSub.Items.Add(plItem);
+            }
+            flyout.Items.Add(addSub);
+        }
+
+        var commentsItem = new MenuFlyoutItem { Text = "查看热评" };
+        commentsItem.Click += async (_, _) =>
+        {
+            var idx = ViewModel.DisplayedTracks.IndexOf(primary);
+            if (idx >= 0) await _services.PlaybackStore.PlayQueueAsync(ViewModel.DisplayedTracks.ToList(), idx, SourcePlaylistId);
+            _services.MainWindow?.OpenImmersiveOverlay("comments");
+            CommentsRequested?.Invoke(this, primary);
+        };
+        flyout.Items.Add(commentsItem);
+
+        var downloadItem = new MenuFlyoutItem { Text = "离线缓存无损音频" };
+        downloadItem.Click += async (_, _) =>
+        {
+            foreach (var t in selected) await _services.ActiveRepository.EnqueueDownloadAsync(t, AudioQuality.Original);
+            _services.MainWindow?.ShowToast($"已将 {selected.Count} 首加入离线下载队列");
+        };
+        flyout.Items.Add(downloadItem);
+
+        flyout.ShowAt(TracksListView, e.GetPosition(TracksListView));
+    }
+}

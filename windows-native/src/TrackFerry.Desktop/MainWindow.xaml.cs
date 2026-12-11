@@ -1,0 +1,1253 @@
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using TrackFerry.CoreBridge.Models;
+using TrackFerry.Desktop.Design;
+using TrackFerry.Desktop.Pages;
+using TrackFerry.Desktop.Services;
+using TrackFerry.Desktop.ViewModels;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI;
+using WinRT.Interop;
+
+namespace TrackFerry.Desktop;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly AppServices _services = AppServices.Instance;
+    private readonly MainViewModel _vm = new();
+    private readonly DispatcherTimer _clockSyncTimer;
+    private readonly AppWindow _appWindow;
+    private readonly IntPtr _hwnd;
+    private readonly Dictionary<string, Button> _navButtons = new(StringComparer.OrdinalIgnoreCase);
+
+    private NowPlayingImmersivePage? _immersiveOverlayPage;
+    private bool _isSyncingVolume;
+    private bool _isSyncingSeek;
+    private bool _isUserSeekingBar;
+    private DateTimeOffset? _sleepTimerEndUtc;
+    private bool _isSidebarCollapsed;
+    private string? _lastTrackId;
+    private string _currentSection = "home";
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _hwnd = WindowNative.GetWindowHandle(this);
+        var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_hwnd);
+        _appWindow = AppWindow.GetFromWindowId(windowId);
+
+        ConfigureWindowChrome();
+        _services.AttachMainWindow(this, _hwnd);
+
+        // 加载真实品牌小鱼徽标并装配 Windows 11 柔和立体投影
+        BrandFishImage.Source = BrandAssets.FishMark();
+        ApplyFloatingShadows();
+
+        _navButtons["home"] = NavHomeBtn;
+        _navButtons["library"] = NavLibraryBtn;
+        _navButtons["charts"] = NavChartsBtn;
+
+        _services.PlaybackStore.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is "CurrentTrack" or "Queue" or "PlaybackMode")
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (RightDrawerBorder.Visibility == Visibility.Visible)
+                    {
+                        RenderQueueDrawer();
+                    }
+                });
+            }
+        };
+
+        RootShell.KeyDown += OnRootShellKeyDown;
+        BarSeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnBarSeekCommitted), handledEventsToo: true);
+        _appWindow.Closing += OnAppWindowClosing;
+        _appWindow.Changed += OnAppWindowChanged;
+
+        _clockSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+        _clockSyncTimer.Tick += OnClockSyncTick;
+        _clockSyncTimer.Start();
+
+        ApplyThemePreset(_services.ThemeManager.CurrentPreset);
+        NavigateToSection("home");
+        _ = LoadSidebarPlaylistsAsync();
+    }
+
+    private void ApplyFloatingShadows()
+    {
+        try
+        {
+            var sideShadow = new ThemeShadow();
+            sideShadow.Receivers.Add(RootShell);
+            SidebarCard.Shadow = sideShadow;
+            SidebarCard.Translation = new System.Numerics.Vector3(0, 0, 22);
+
+            var dockShadow = new ThemeShadow();
+            dockShadow.Receivers.Add(RootShell);
+            FloatingPlayerCapsule.Shadow = dockShadow;
+            FloatingPlayerCapsule.Translation = new System.Numerics.Vector3(0, 0, 32);
+        }
+        catch { }
+    }
+
+    private CancellationTokenSource? _toastCts;
+    public void ShowToast(string message)
+    {
+        _toastCts?.Cancel();
+        _toastCts = new CancellationTokenSource();
+        var token = _toastCts.Token;
+
+        FloatingToastText.Text = message;
+        FloatingToastBanner.Visibility = Visibility.Visible;
+        _ = Task.Delay(3200, token).ContinueWith(t =>
+        {
+            if (t.IsCanceled) return;
+            DispatcherQueue.TryEnqueue(() => FloatingToastBanner.Visibility = Visibility.Collapsed);
+        });
+    }
+
+    private void ConfigureWindowChrome()
+    {
+        Title = "TrackFerry";
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleBarDragRegion);
+        _appWindow.Resize(new SizeInt32(1320, 840));
+        BrandAssets.ApplyWindowIcon(_appWindow, _hwnd);
+    }
+
+    private async Task LoadSidebarPlaylistsAsync()
+    {
+        var playlists = await _services.ActiveRepository.GetPlaylistsAsync();
+        SidebarPlaylistsStack.Children.Clear();
+        var palette = _services.ThemeManager.CurrentPalette;
+
+        foreach (var pl in playlists)
+        {
+            var btn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(10, 7, 10, 7),
+                CornerRadius = new CornerRadius(10),
+                Content = new Grid
+                {
+                    ColumnSpacing = 10,
+                    ColumnDefinitions =
+                    {
+                        new ColumnDefinition { Width = GridLength.Auto },
+                        new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }
+                    },
+                    Children =
+                    {
+                        new Border
+                        {
+                            Width = 28,
+                            Height = 28,
+                            CornerRadius = new CornerRadius(7),
+                            Background = new SolidColorBrush(palette.Bg),
+                            BorderBrush = new SolidColorBrush(palette.Line),
+                            BorderThickness = new Thickness(1),
+                            Child = new Image
+                            {
+                                Source = BrandAssets.CoverFor(pl.CoverUri, pl.Name),
+                                Stretch = Stretch.UniformToFill
+                            }
+                        }
+                    }
+                }
+            };
+            var title = new TextBlock
+            {
+                Text = pl.Name,
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = new SolidColorBrush(palette.Ink2)
+            };
+            Grid.SetColumn(title, 1);
+            ((Grid)btn.Content).Children.Add(title);
+
+            btn.Click += (_, _) => ContentFrame.Navigate(typeof(PlaylistDetailPage), pl);
+            SidebarPlaylistsStack.Children.Add(btn);
+        }
+    }
+
+    public void ApplyThemePreset(ThemePreset preset)
+    {
+        // 如果沉浸层当前打开，先暂停 Win2D 再切换主题，杜绝死锁
+        _immersiveOverlayPage?.SetRenderPaused(true);
+
+        _services.ThemeManager.ApplyPreset(preset, RootShell, _appWindow, persistPreset: false);
+        ApplyWindowBackdrop();
+        _immersiveOverlayPage?.ApplyThemePreset(preset);
+        GlobalCommentsDrawer.RefreshTheme();
+        GlobalEqualizerPanel.RefreshTheme();
+        GlobalThemePanel.RefreshVisuals();
+        GlobalPlaylistSheet.RefreshTheme();
+        UpdateNavSelectionVisual();
+        _ = LoadSidebarPlaylistsAsync();
+
+        if (_immersiveOverlayPage is not null && ImmersiveOverlayHost.Visibility == Visibility.Visible)
+        {
+            _immersiveOverlayPage.SetRenderPaused(false);
+        }
+    }
+
+    public void SetWindowBackdrop(WindowBackdropPreference backdrop)
+    {
+        _services.ThemeManager.SetBackdrop(backdrop);
+        ApplyWindowBackdrop();
+    }
+
+    private void ApplyWindowBackdrop()
+    {
+        var tm = _services.ThemeManager;
+        var p = tm.CurrentPalette;
+        try
+        {
+            SystemBackdrop = ThemeManager.CreateSystemBackdrop(tm.Backdrop);
+        }
+        catch
+        {
+            SystemBackdrop = null;
+        }
+
+        // 透明磨砂 / Mica 下让主壳与悬浮侧栏/底栏呈通透玻璃层叠感，纯净实色时恢复 100% 不透明
+        RootShell.Background = new SolidColorBrush(tm.GetShellSurfaceColor());
+
+        if (tm.Backdrop != WindowBackdropPreference.Solid)
+        {
+            var sideAlpha = p.IsDark ? (byte)118 : (byte)132;
+            var dockAlpha = p.IsDark ? (byte)162 : (byte)176;
+            SidebarCard.Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(sideAlpha, p.Elevated.R, p.Elevated.G, p.Elevated.B));
+            FloatingPlayerCapsule.Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(dockAlpha, p.Elevated.R, p.Elevated.G, p.Elevated.B));
+        }
+        else
+        {
+            SidebarCard.Background = new SolidColorBrush(p.Elevated);
+            FloatingPlayerCapsule.Background = new SolidColorBrush(p.Elevated);
+        }
+    }
+
+    private int _loadingSeq;
+    private int _loadingActive;
+
+    /// <summary>
+    /// 页面开始读数据时调用，读完 Dispose。超过 200ms 才显示加载卡，避免一闪而过；
+    /// 换页时由 NavigateToSection 收起，旧页面读完也不会把新页面的加载卡收掉。
+    /// </summary>
+    public IDisposable BeginLoading(string title, string? hint = null)
+    {
+        var id = ++_loadingSeq;
+        _loadingActive = id;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(200);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (_loadingActive != id) return;
+            LoadingVeilTitle.Text = title;
+            LoadingVeilHint.Text = hint ?? string.Empty;
+            LoadingVeilHint.Visibility = string.IsNullOrWhiteSpace(hint) ? Visibility.Collapsed : Visibility.Visible;
+            LoadingVeilRing.IsActive = true;
+            LoadingVeil.Visibility = Visibility.Visible;
+        };
+        timer.Start();
+        return new LoadingHandle(() =>
+        {
+            timer.Stop();
+            if (_loadingActive == id) EndLoading();
+        });
+    }
+
+    /// <summary>曲库还没同步过时的说明，给首次同步用。</summary>
+    public string? FirstSyncHint() => AppServices.Instance.CoreRepository.SyncVersion == 0
+        ? "第一次打开要把曲库同步到这台电脑，歌多的话需要一会儿"
+        : null;
+
+    private void EndLoading()
+    {
+        _loadingActive = 0;
+        LoadingVeilRing.IsActive = false;
+        LoadingVeil.Visibility = Visibility.Collapsed;
+    }
+
+    private sealed class LoadingHandle(Action onDispose) : IDisposable
+    {
+        private Action? _onDispose = onDispose;
+        public void Dispose()
+        {
+            _onDispose?.Invoke();
+            _onDispose = null;
+        }
+    }
+
+    /// <summary>没登录（首次、设备被移除、令牌失效）时整窗显示登录界面。</summary>
+    public void ShowLoginGate()
+    {
+        CloseImmersiveOverlay();
+        if (LoginGateHost.Visibility == Visibility.Visible) return;
+        LoginGateFrame.Navigate(typeof(ConnectionPage), "gate");
+        LoginGateHost.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>登录成功：收起登录界面，进首页。</summary>
+    public void HideLoginGate()
+    {
+        LoginGateHost.Visibility = Visibility.Collapsed;
+        LoginGateFrame.Content = null;
+        NavigateToSection("home");
+    }
+
+    public void NavigateToSection(string tag, object? parameter = null)
+    {
+        _currentSection = tag;
+        EndLoading();
+        CloseImmersiveOverlay();
+
+        switch (tag)
+        {
+            case "home":
+                ContentFrame.Navigate(typeof(DiscoverHomePage));
+                break;
+            case "search":
+                ContentFrame.Navigate(typeof(SearchPage), parameter);
+                break;
+            case "library":
+                ContentFrame.Navigate(typeof(LibraryPage), parameter ?? "library");
+                break;
+            case "charts":
+                ContentFrame.Navigate(typeof(ChartsPage));
+                break;
+            case "more":
+                ContentFrame.Navigate(typeof(ConsoleHubPage), "more");
+                break;
+            case "console":
+                ContentFrame.Navigate(typeof(ConsoleHubPage), parameter as string ?? "more");
+                break;
+            case "partners":
+                ContentFrame.Navigate(typeof(PartnersPage));
+                break;
+            case "speakers":
+            case "tv":
+            case "flow":
+            case "say":
+            case "downloads":
+            case "connection":
+            case "settings":
+                ContentFrame.Navigate(typeof(ConsoleHubPage), tag);
+                break;
+            default:
+                ContentFrame.Navigate(typeof(DiscoverHomePage));
+                break;
+        }
+
+        UpdateNavSelectionVisual();
+    }
+
+    public void OpenImmersiveOverlay(string initialTab = "split")
+    {
+        if (_immersiveOverlayPage is null)
+        {
+            _immersiveOverlayPage = new NowPlayingImmersivePage();
+            _immersiveOverlayPage.CollapseRequested += (_, _) => CloseImmersiveOverlay();
+            ImmersiveOverlayHost.Children.Clear();
+            ImmersiveOverlayHost.Children.Add(_immersiveOverlayPage);
+        }
+
+        _immersiveOverlayPage.ApplyThemePreset(_services.ThemeManager.CurrentPreset);
+        _immersiveOverlayPage.SelectViewMode(initialTab);
+        ImmersiveOverlayHost.Visibility = Visibility.Visible;
+        _immersiveOverlayPage.SetRenderPaused(false);
+    }
+
+    public void CloseImmersiveOverlay()
+    {
+        ImmersiveOverlayHost.Visibility = Visibility.Collapsed;
+        if (_immersiveOverlayPage is not null)
+        {
+            _immersiveOverlayPage.SetRenderPaused(true);
+            ImmersiveOverlayHost.Children.Clear();
+            _immersiveOverlayPage = null;
+        }
+    }
+
+    public void ToggleImmersiveFullScreen()
+    {
+        _vm.IsImmersiveFullScreen = !_vm.IsImmersiveFullScreen;
+        if (_vm.IsImmersiveFullScreen)
+        {
+            _appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+            OpenImmersiveOverlay();
+        }
+        else
+        {
+            _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+        }
+    }
+
+    private void UpdateNavSelectionVisual()
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var activeBg = new SolidColorBrush(Color.FromArgb(30, palette.Stone.R, palette.Stone.G, palette.Stone.B));
+        var activeFg = new SolidColorBrush(palette.Stone);
+        var normalFg = new SolidColorBrush(palette.Ink2);
+
+        foreach (var (key, btn) in _navButtons)
+        {
+            var isSelected = string.Equals(key, _currentSection, StringComparison.OrdinalIgnoreCase);
+            btn.Background = isSelected ? activeBg : new SolidColorBrush(Colors.Transparent);
+            btn.Foreground = isSelected ? activeFg : normalFg;
+        }
+    }
+
+    private void OnClockSyncTick(object? sender, object e)
+    {
+        var store = _services.PlaybackStore;
+        store.SyncFromClock();
+        _services.Smtc?.SyncTimeline();
+        _services.DesktopLyricsWindow?.RenderFrame();
+
+        var track = store.CurrentTrack;
+        if (track is not null && track.Id != _lastTrackId)
+        {
+            _lastTrackId = track.Id;
+            BarTrackTitle.Text = track.Title;
+            BarTrackSubtitle.Text = track.ArtistName;
+            BarQualityBadge.Text = track.BitDepth > 0 ? $"{track.Format.ToUpperInvariant()} {track.SampleRateHz / 1000}k" : track.Format.ToUpperInvariant();
+            BarCoverImage.Source = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title);
+            _services.TrayIcon?.UpdateTooltip($"TrackFerry · {track.Title} — {track.ArtistName}");
+        }
+
+        if (track is not null)
+        {
+            BarFavIcon.Glyph = track.IsFavorite ? "\uEB52" : "\uEB51";
+        }
+
+        BarPlayPauseIcon.Glyph = store.IsPlaying ? "\uE769" : "\uE768";
+        var cur = TrackItem.FormatTime(TimeSpan.FromSeconds(store.DisplayedPositionSeconds));
+        var dur = TrackItem.FormatTime(TimeSpan.FromSeconds(store.DurationSeconds));
+        BarTimeText.Text = $"{cur} / {dur}";
+        if (!_isUserSeekingBar)
+        {
+            _isSyncingSeek = true;
+            BarSeekSlider.Value = store.DurationSeconds > 0.1
+                ? Math.Clamp(store.DisplayedPositionSeconds / store.DurationSeconds * 100.0, 0, 100)
+                : 0;
+            _isSyncingSeek = false;
+        }
+
+        var lyricsOn = _services.DesktopLyricsWindow?.IsVisible == true;
+        BarLyricsText.Foreground = new SolidColorBrush(lyricsOn ? _services.ThemeManager.CurrentPalette.Stone : _services.ThemeManager.CurrentPalette.Ink2);
+
+        if (_sleepTimerEndUtc.HasValue)
+        {
+            var left = _sleepTimerEndUtc.Value - DateTimeOffset.UtcNow;
+            if (left <= TimeSpan.Zero)
+            {
+                _sleepTimerEndUtc = null;
+                BarTimerLabel.Visibility = Visibility.Collapsed;
+                if (store.IsPlaying) _ = store.TogglePlayPauseAsync();
+            }
+            else
+            {
+                BarTimerLabel.Text = $"{(int)Math.Ceiling(left.TotalMinutes)}m";
+                BarTimerLabel.Visibility = Visibility.Visible;
+            }
+        }
+
+        OutputTargetChipLabel.Text = store.ActiveOutputTarget.Kind == OutputTargetKind.LocalDesktop
+            ? "本机"
+            : store.ActiveOutputTarget.Name;
+
+        VolumeIcon.Glyph = store.IsMuted || store.Volume <= 0.01f ? "\uE74F" : "\uE767";
+        if (!_isSyncingVolume && Math.Abs(VolumeSlider.Value - store.Volume * 100.0) > 1.0)
+        {
+            _isSyncingVolume = true;
+            VolumeSlider.Value = store.Volume * 100.0;
+            _isSyncingVolume = false;
+        }
+
+        var p = _services.ThemeManager.CurrentPalette;
+        RouteDot.Fill = new SolidColorBrush(_services.RouteManager.CurrentRoute switch
+        {
+            NetworkRouteKind.LanDirect => p.Ok,
+            NetworkRouteKind.WanHttps => p.Teal,
+            NetworkRouteKind.SandboxOffline => p.Stone,
+            _ => p.Bad,
+        });
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        var minimized = sender.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized;
+        var paused = minimized || !sender.IsVisible || ImmersiveOverlayHost.Visibility != Visibility.Visible;
+        _immersiveOverlayPage?.SetRenderPaused(paused);
+    }
+
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_services.MinimizeToTrayOnClose)
+        {
+            args.Cancel = true;
+            _services.TrayIcon?.MinimizeToTray();
+        }
+    }
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    {
+        _isSidebarCollapsed = !_isSidebarCollapsed;
+        SidebarCol.Width = _isSidebarCollapsed ? new GridLength(0) : new GridLength(248);
+        SidebarCard.Visibility = _isSidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        ExpandSidebarBtn.Visibility = _isSidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnSearchBoxKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            NavigateToSection("search", SidebarSearchBox.Text.Trim());
+        }
+    }
+
+    private void OnNavClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag)
+        {
+            NavigateToSection(tag);
+        }
+    }
+
+    private void OnOpenConsoleHubClick(object sender, RoutedEventArgs e) => NavigateToSection("more");
+    private void OnOpenSettingsClick(object sender, RoutedEventArgs e) => NavigateToSection("settings");
+    private void OnOpenImmersiveClick(object sender, RoutedEventArgs e) => OpenImmersiveOverlay("split");
+    private async void OnOpenImmersiveCommentsClick(object sender, RoutedEventArgs e)
+    {
+        if (_services.PlaybackStore.CurrentTrack is { } track)
+        {
+            await OpenCommentsDrawerAsync(track);
+        }
+    }
+
+    public async Task OpenCommentsDrawerAsync(TrackItem track, string? highlightCommentId = null)
+    {
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        await GlobalCommentsDrawer.OpenForTrackAsync(track, highlightCommentId);
+    }
+    private void OnToggleDesktopLyricsClick(object sender, RoutedEventArgs e) => _services.ToggleDesktopLyrics();
+
+    private void OnDesktopLyricsRightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        var win = _services.DesktopLyricsWindow;
+        if (win is null) return;
+
+        var flyout = new MenuFlyout();
+        var visItem = new MenuFlyoutItem { Text = win.IsVisible ? "隐藏桌面歌词" : "显示桌面歌词" };
+        visItem.Click += (_, _) => win.SetVisible(!win.IsVisible);
+        flyout.Items.Add(visItem);
+
+        var lockItem = new MenuFlyoutItem { Text = win.IsLocked ? "解锁桌面歌词（可拖动与控制）" : "锁定桌面歌词（鼠标穿透）" };
+        lockItem.Click += (_, _) =>
+        {
+            if (!win.IsVisible) win.SetVisible(true);
+            win.SetLocked(!win.IsLocked);
+            ShowToast(win.IsLocked ? "桌面歌词已锁定穿透（再点「词」或右键即可解锁）" : "桌面歌词已解锁");
+        };
+        flyout.Items.Add(lockItem);
+
+        flyout.ShowAt(BarLyricsBtn);
+    }
+
+    private void OnBarSeekValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_isSyncingSeek) return;
+        _isUserSeekingBar = true;
+    }
+
+    private async void OnBarSeekCommitted(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (!_isUserSeekingBar) return;
+        _isUserSeekingBar = false;
+        var dur = _services.PlaybackStore.DurationSeconds;
+        if (dur > 0.1)
+        {
+            var targetSec = Math.Clamp(BarSeekSlider.Value / 100.0, 0, 1) * dur;
+            await _services.PlaybackStore.CommitSeekAsync(TimeSpan.FromSeconds(targetSec));
+        }
+    }
+
+    public async Task OpenAddToPlaylistSheetAsync(TrackItem track)
+    {
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        GlobalCommentsDrawer.Close();
+        GlobalEqualizerPanel.Close();
+        GlobalThemePanel.Close();
+        GlobalPlaylistSheet.PlaylistsMutated -= OnPlaylistsMutatedFromSheet;
+        GlobalPlaylistSheet.PlaylistsMutated += OnPlaylistsMutatedFromSheet;
+        await GlobalPlaylistSheet.OpenAddToAsync(track);
+    }
+
+    public void OpenNewPlaylistSheet(string initialDestId = "local")
+    {
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        GlobalCommentsDrawer.Close();
+        GlobalEqualizerPanel.Close();
+        GlobalThemePanel.Close();
+        GlobalPlaylistSheet.PlaylistsMutated -= OnPlaylistsMutatedFromSheet;
+        GlobalPlaylistSheet.PlaylistsMutated += OnPlaylistsMutatedFromSheet;
+        GlobalPlaylistSheet.OpenNewPlaylist(initialDestId);
+    }
+
+    private async void OnPlaylistsMutatedFromSheet(object? sender, EventArgs e)
+        => await LoadSidebarPlaylistsAsync();
+
+    private void OnOpenNewPlaylistClick(object sender, RoutedEventArgs e) => OpenNewPlaylistSheet("local");
+
+    private async void OnOpenAddToPlaylistClick(object sender, RoutedEventArgs e)
+    {
+        var track = _services.PlaybackStore.CurrentTrack;
+        if (track is null) return;
+        await OpenAddToPlaylistSheetAsync(track);
+    }
+
+    /// <summary>
+    /// 对齐 Web 端 AddTo.tsx：在线曲目加入歌单前先执行下载/转存入库，完成后自动写入目标歌单并给出明确状态提示。
+    /// </summary>
+    public async Task AddTrackToPlaylistWithDownloadAsync(TrackItem track, PlaylistItem playlist)
+    {
+        var isServerPlaylist = (!string.IsNullOrWhiteSpace(playlist.SourceKind) &&
+                                !string.Equals(playlist.SourceKind, "local", StringComparison.OrdinalIgnoreCase))
+                               || playlist.Id.Contains('~');
+
+        if (track.IsOnlineSource && isServerPlaylist && !track.IsCachedOffline)
+        {
+            ShowToast($"正在提交转存《{track.Title}》，入库后将自动写入「{playlist.Name}」…");
+            var res = await _services.ApiClient.AcquireTrackForPlaylistsAsync(track, new[] { playlist.Id });
+            ShowToast(res.Message);
+        }
+        else
+        {
+            var res = await _services.ApiClient.AddTrackToServerPlaylistsAsync(new[] { playlist.Id }, track);
+            if (_services.IsSandboxMode)
+            {
+                await _services.ActiveRepository.AddTrackToPlaylistAsync(playlist.Id, track.Id);
+            }
+            ShowToast(res.Ok ? $"已将《{track.Title}》加入歌单「{playlist.Name}」" : res.Message);
+        }
+        await LoadSidebarPlaylistsAsync();
+    }
+
+    public void OpenEqualizerPanel()
+    {
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        GlobalCommentsDrawer.Close();
+        GlobalEqualizerPanel.Open();
+    }
+
+    private void OnOpenEqQuickMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (GlobalEqualizerPanel.IsOpen) GlobalEqualizerPanel.Close();
+        else OpenEqualizerPanel();
+    }
+
+    private void OnOpenSleepTimerMenuClick(object sender, RoutedEventArgs e)
+    {
+        var flyout = new MenuFlyout();
+        foreach (var mins in new[] { 15, 30, 45, 60 })
+        {
+            var m = mins;
+            var item = new MenuFlyoutItem { Text = $"{m} 分钟后暂停" };
+            item.Click += (_, _) =>
+            {
+                _sleepTimerEndUtc = DateTimeOffset.UtcNow.AddMinutes(m);
+                BarTimerLabel.Text = $"{m}m";
+                BarTimerLabel.Visibility = Visibility.Visible;
+            };
+            flyout.Items.Add(item);
+        }
+        if (_sleepTimerEndUtc.HasValue)
+        {
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            var cancel = new MenuFlyoutItem { Text = "取消睡眠定时" };
+            cancel.Click += (_, _) =>
+            {
+                _sleepTimerEndUtc = null;
+                BarTimerLabel.Visibility = Visibility.Collapsed;
+            };
+            flyout.Items.Add(cancel);
+        }
+        flyout.ShowAt(BarTimerBtn);
+    }
+
+    public void SetThemeMode(ThemeModePreference mode)
+    {
+        _services.ThemeManager.SetMode(mode, RootShell, AppWindow);
+        ApplyThemePreset(_services.ThemeManager.CurrentPreset);
+    }
+
+    public void PickThemePreset(ThemePreset preset)
+    {
+        _services.ThemeManager.PickPreset(preset, RootShell, AppWindow);
+        ApplyThemePreset(_services.ThemeManager.CurrentPreset);
+    }
+
+    private void OnCycleThemeClick(object sender, RoutedEventArgs e)
+    {
+        if (GlobalThemePanel.IsOpen) GlobalThemePanel.Close();
+        else GlobalThemePanel.Open();
+    }
+
+    private async void OnPlayPauseClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.TogglePlayPauseAsync();
+    private async void OnPrevClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.PreviousAsync();
+    private async void OnNextClick(object sender, RoutedEventArgs e) => await _services.PlaybackStore.NextAsync();
+    private async void OnToggleFavoriteClick(object sender, RoutedEventArgs e)
+    {
+        var track = _services.PlaybackStore.CurrentTrack;
+        if (track is null) return;
+        var wasFav = track.IsFavorite;
+        await _services.PlaybackStore.ToggleCurrentFavoriteAsync();
+        ShowToast(wasFav ? $"已取消收藏：《{track.Title}》" : $"已收藏到曲库与本地：《{track.Title}》");
+    }
+    private void OnToggleMuteClick(object sender, RoutedEventArgs e) => _services.PlaybackStore.ToggleMute();
+
+    private void OnCyclePlayModeClick(object sender, RoutedEventArgs e)
+    {
+        _services.PlaybackStore.CyclePlaybackMode();
+        var mode = _services.PlaybackStore.PlaybackMode;
+        PlayModeIcon.Glyph = mode switch
+        {
+            PlaybackMode.RepeatOne => "\uE8ED",
+            PlaybackMode.Shuffle => "\uE8B1",
+            PlaybackMode.RepeatAll => "\uE8EE",
+            _ => "\uE8AB"
+        };
+        var modeName = mode switch
+        {
+            PlaybackMode.RepeatOne => "单曲循环",
+            PlaybackMode.Shuffle => "随机播放",
+            PlaybackMode.RepeatAll => "列表循环",
+            _ => "顺序播放（播完停止）"
+        };
+        ShowToast($"播放模式：{modeName}");
+    }
+
+    private void OnVolumeSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_isSyncingVolume) return;
+        _services.PlaybackStore.SetVolume((float)(e.NewValue / 100.0));
+    }
+
+    private bool _queueReorderMode;
+
+    private async void OnOpenOutputTargetMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (DeviceSwitchDrawer.Visibility == Visibility.Visible)
+        {
+            DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+            return;
+        }
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        DeviceSwitchDrawer.Visibility = Visibility.Visible;
+        await RenderDeviceSwitchDrawerAsync();
+    }
+
+    private void OnCloseDeviceDrawerClick(object sender, RoutedEventArgs e) => DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+
+    private void OnGoSpeakersFromDrawerClick(object sender, RoutedEventArgs e)
+    {
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        NavigateToSection("speakers");
+    }
+
+    private void OnGoFlowFromDrawerClick(object sender, RoutedEventArgs e)
+    {
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        NavigateToSection("flow");
+    }
+
+    private async Task RenderDeviceSwitchDrawerAsync()
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var store = _services.PlaybackStore;
+        var targets = await _services.ActiveRepository.GetOutputTargetsAsync();
+        var speakers = await _services.ApiClient.GetSpeakersAsync();
+
+        DeviceCardsPanel.Children.Clear();
+        foreach (var target in targets)
+        {
+            var t = target;
+            var isCurrent = t.Id == store.ActiveOutputTarget.Id;
+            var spk = speakers.FirstOrDefault(s => s.DeviceId == t.Id);
+
+            string playingTitle;
+            string playingSub;
+            string? coverKey;
+            bool isPlayingNow;
+
+            if (t.Kind == OutputTargetKind.LocalDesktop)
+            {
+                playingTitle = store.CurrentTrack?.Title ?? "当前空闲";
+                playingSub = store.CurrentTrack is not null ? $"{store.CurrentTrack.ArtistName} · 本机高保真" : "点击任意曲目开始聆听";
+                coverKey = store.CurrentTrack?.AlbumTitle ?? store.CurrentTrack?.Title;
+                isPlayingNow = store.IsPlaying;
+            }
+            else if (spk is not null && !string.IsNullOrWhiteSpace(spk.CurrentTrackTitle))
+            {
+                playingTitle = spk.CurrentTrackTitle;
+                playingSub = $"{spk.CurrentTrackArtist ?? "正在播放"} · 音量 {spk.Volume}%";
+                coverKey = spk.CurrentTrackTitle;
+                isPlayingNow = spk.IsPlaying;
+            }
+            else
+            {
+                playingTitle = string.IsNullOrWhiteSpace(t.CurrentTrackTitle) ? "当前空闲" : t.CurrentTrackTitle;
+                playingSub = spk is not null ? $"{spk.Model} · 音量 {spk.Volume}%" : t.ModelLabel;
+                coverKey = t.CurrentTrackTitle ?? t.Name;
+                isPlayingNow = false;
+            }
+
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(14),
+                Background = new SolidColorBrush(palette.Bg),
+                BorderBrush = new SolidColorBrush(isCurrent ? palette.Stone : palette.Line),
+                BorderThickness = new Thickness(isCurrent ? 1.5 : 1),
+                Padding = new Thickness(14, 12, 14, 12)
+            };
+
+            var root = new StackPanel { Spacing = 10 };
+
+            // 顶行：设备图标 + 名称 + 状态点
+            var head = new Grid { ColumnSpacing = 8 };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var devIcon = t.Kind == OutputTargetKind.XiaoAiSpeaker
+                ? (UIElement)new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(6), Child = new Image { Source = BrandAssets.SourceIcon("xiaomi"), Stretch = Stretch.UniformToFill } }
+                : new FontIcon { Glyph = t.Kind == OutputTargetKind.AndroidTv ? "\uE7F4" : "\uE7F8", FontSize = 15, Foreground = new SolidColorBrush(palette.Stone) };
+            head.Children.Add(devIcon);
+
+            var devTitle = new TextBlock { Text = t.Name, FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(devTitle, 1);
+            head.Children.Add(devTitle);
+
+            var badge = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+            badge.Children.Add(new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = new SolidColorBrush(isPlayingNow ? palette.Stone : (t.IsOnline ? palette.Ok : palette.Ink3)) });
+            badge.Children.Add(new TextBlock { Text = isCurrent ? "当前输出" : (isPlayingNow ? "正在播放" : (t.IsOnline ? "在线" : "离线")), FontSize = 11, Foreground = new SolidColorBrush(isCurrent ? palette.Stone : palette.Ink3) });
+            Grid.SetColumn(badge, 2);
+            head.Children.Add(badge);
+            root.Children.Add(head);
+
+            // 中行：真实封面 + 正在播放的曲目信息 + 远程播控按钮
+            var mid = new Grid { ColumnSpacing = 10 };
+            mid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            mid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            mid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var miniCover = new Border
+            {
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(9),
+                BorderBrush = new SolidColorBrush(palette.Line),
+                BorderThickness = new Thickness(1),
+                Child = new Image { Source = BrandAssets.CoverFor(null, coverKey), Stretch = Stretch.UniformToFill }
+            };
+            mid.Children.Add(miniCover);
+
+            var songInfo = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            songInfo.Children.Add(new TextBlock { Text = playingTitle, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink), TextTrimming = TextTrimming.CharacterEllipsis });
+            songInfo.Children.Add(new TextBlock { Text = playingSub, FontSize = 11.5, Foreground = new SolidColorBrush(palette.Ink2), TextTrimming = TextTrimming.CharacterEllipsis });
+            Grid.SetColumn(songInfo, 1);
+            mid.Children.Add(songInfo);
+
+            if (t.Kind == OutputTargetKind.XiaoAiSpeaker && spk is not null)
+            {
+                var ctrlBtn = new Button
+                {
+                    Background = new SolidColorBrush(palette.Elevated),
+                    BorderBrush = new SolidColorBrush(palette.Line),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    CornerRadius = new CornerRadius(9),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Content = new FontIcon { Glyph = isPlayingNow ? "\uE769" : "\uE768", FontSize = 12, Foreground = new SolidColorBrush(palette.Ink) }
+                };
+                ctrlBtn.Click += async (_, _) =>
+                {
+                    await _services.ApiClient.SendSpeakerControlAsync(spk.DeviceId, isPlayingNow ? "pause" : "play");
+                    ShowToast(isPlayingNow ? $"已暂停 {t.Name}" : $"已恢复 {t.Name} 播放");
+                    await RenderDeviceSwitchDrawerAsync();
+                };
+                Grid.SetColumn(ctrlBtn, 2);
+                mid.Children.Add(ctrlBtn);
+            }
+            root.Children.Add(mid);
+
+            // 底行：1:1 对齐 Web，严格区分「查看/遥控此设备」与「把当前曲目推过去」两个动作
+            if (!isCurrent)
+            {
+                var actionGrid = new Grid { ColumnSpacing = 8 };
+                actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                actionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var lookAtBtn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Background = new SolidColorBrush(palette.Elevated),
+                    Foreground = new SolidColorBrush(palette.Ink),
+                    BorderBrush = new SolidColorBrush(palette.Line),
+                    BorderThickness = new Thickness(1),
+                    Content = "查看此设备",
+                    FontSize = 12
+                };
+                lookAtBtn.Click += async (_, _) =>
+                {
+                    await _services.PlaybackStore.SelectOutputTargetAsync(t);
+                    ShowToast($"已切换到查看：{t.Name}（未推歌）");
+                    await RenderDeviceSwitchDrawerAsync();
+                };
+                actionGrid.Children.Add(lookAtBtn);
+
+                var handoffBtn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Background = new SolidColorBrush(palette.Stone),
+                    Foreground = new SolidColorBrush(palette.Bg),
+                    BorderThickness = new Thickness(0),
+                    Content = t.Kind == OutputTargetKind.LocalDesktop ? "切回本机播放" : "把这首歌推过去",
+                    FontSize = 12
+                };
+                handoffBtn.Click += async (_, _) =>
+                {
+                    ShowToast($"正在将当前队列与进度推至 {t.Name}…");
+                    var ok = await _services.PlaybackStore.HandoffCurrentToTargetAsync(t);
+                    ShowToast(ok ? $"已接力推送至 {t.Name}" : $"推送至 {t.Name} 失败");
+                    await RenderDeviceSwitchDrawerAsync();
+                };
+                Grid.SetColumn(handoffBtn, 1);
+                actionGrid.Children.Add(handoffBtn);
+                root.Children.Add(actionGrid);
+            }
+
+            card.Child = root;
+            DeviceCardsPanel.Children.Add(card);
+        }
+    }
+
+    private void OnToggleQueueDrawerClick(object sender, RoutedEventArgs e)
+    {
+        if (RightDrawerBorder.Visibility == Visibility.Visible)
+        {
+            RightDrawerBorder.Visibility = Visibility.Collapsed;
+            return;
+        }
+        DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+        RightDrawerBorder.Visibility = Visibility.Visible;
+        RenderQueueDrawer();
+    }
+
+    private void OnToggleQueueReorderClick(object sender, RoutedEventArgs e)
+    {
+        _queueReorderMode = !_queueReorderMode;
+        QueueReorderBtn.Content = _queueReorderMode ? "完成排序" : "调整顺序";
+        RenderQueueDrawer();
+    }
+
+    private void OnClearUpcomingQueueClick(object sender, RoutedEventArgs e)
+    {
+        var store = _services.PlaybackStore;
+        var cur = store.CurrentTrack;
+        if (cur is null) return;
+        for (var i = store.Queue.Count - 1; i >= 0; i--)
+        {
+            if (store.Queue[i].Id != cur.Id) store.RemoveQueueItem(i);
+        }
+        _queueReorderMode = false;
+        QueueReorderBtn.Content = "调整顺序";
+        RenderQueueDrawer();
+        ShowToast("已仅保留当前正在播放的曲目");
+    }
+
+    private async void OnStopPlaybackFromQueueClick(object sender, RoutedEventArgs e)
+    {
+        if (_services.PlaybackStore.IsPlaying)
+            await _services.PlaybackStore.TogglePlayPauseAsync();
+        RightDrawerBorder.Visibility = Visibility.Collapsed;
+        ShowToast("已停止播放");
+    }
+
+    private void RenderQueueDrawer()
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var store = _services.PlaybackStore;
+        var modeName = store.PlaybackMode switch
+        {
+            PlaybackMode.Sequential => "顺序播放",
+            PlaybackMode.RepeatAll => "列表循环",
+            PlaybackMode.RepeatOne => "单曲循环",
+            PlaybackMode.Shuffle => "随机播放",
+            _ => "列表循环"
+        };
+        var where = store.ActiveOutputTarget.Kind == OutputTargetKind.LocalDesktop ? "本机" : store.ActiveOutputTarget.Name;
+        QueueCountText.Text = $"{where} · {modeName} · {store.Queue.Count} 首";
+
+        QueueItemsPanel.Children.Clear();
+        var cur = store.CurrentTrack;
+        var curIdx = cur is not null ? store.Queue.IndexOf(cur) : -1;
+
+        if (cur is not null)
+        {
+            QueueItemsPanel.Children.Add(new TextBlock { Text = "正在播放", FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Stone), Margin = new Thickness(4, 2, 0, 4) });
+            QueueItemsPanel.Children.Add(BuildQueueRow(cur, curIdx, isCurrent: true));
+        }
+
+        if (store.Queue.Count > (cur is not null ? 1 : 0))
+        {
+            QueueItemsPanel.Children.Add(new TextBlock { Text = "接下来", FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = new SolidColorBrush(palette.Ink3), Margin = new Thickness(4, 12, 0, 4) });
+            for (var i = 0; i < store.Queue.Count; i++)
+            {
+                if (i == curIdx) continue;
+                QueueItemsPanel.Children.Add(BuildQueueRow(store.Queue[i], i, isCurrent: false));
+            }
+        }
+        else if (cur is null)
+        {
+            QueueItemsPanel.Children.Add(new TextBlock { Text = "没有在放的歌", FontSize = 13, Foreground = new SolidColorBrush(palette.Ink3), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 32, 0, 0) });
+        }
+    }
+
+    private UIElement BuildQueueRow(TrackItem track, int index, bool isCurrent)
+    {
+        var palette = _services.ThemeManager.CurrentPalette;
+        var grid = new Grid { ColumnSpacing = 10, Padding = new Thickness(6, 6, 4, 6) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var cover = new Border
+        {
+            Width = 40,
+            Height = 40,
+            CornerRadius = new CornerRadius(8),
+            BorderBrush = new SolidColorBrush(isCurrent ? palette.Stone : palette.Line),
+            BorderThickness = new Thickness(isCurrent ? 1.5 : 1),
+            Child = new Image { Source = BrandAssets.CoverFor(track.CoverUri, track.AlbumTitle ?? track.Title, index), Stretch = Stretch.UniformToFill }
+        };
+        grid.Children.Add(cover);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+        info.Children.Add(new TextBlock
+        {
+            Text = track.Title,
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(isCurrent ? palette.Stone : palette.Ink),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        info.Children.Add(new TextBlock
+        {
+            Text = $"{track.ArtistName} · {track.DurationLabel}",
+            FontSize = 11.5,
+            Foreground = new SolidColorBrush(palette.Ink2),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(info, 1);
+        grid.Children.Add(info);
+
+        var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        if (_queueReorderMode && !isCurrent)
+        {
+            var up = new Button { Content = "↑", Padding = new Thickness(6, 2, 6, 2), FontSize = 11, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
+            up.Click += (_, _) =>
+            {
+                if (index > 0) { _services.PlaybackStore.MoveQueueItem(index, index - 1); RenderQueueDrawer(); }
+            };
+            var down = new Button { Content = "↓", Padding = new Thickness(6, 2, 6, 2), FontSize = 11, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
+            down.Click += (_, _) =>
+            {
+                if (index < _services.PlaybackStore.Queue.Count - 1) { _services.PlaybackStore.MoveQueueItem(index, index + 1); RenderQueueDrawer(); }
+            };
+            acts.Children.Add(up);
+            acts.Children.Add(down);
+        }
+
+        var rm = new Button
+        {
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(6, 4, 6, 4),
+            CornerRadius = new CornerRadius(7),
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 10.5, Foreground = new SolidColorBrush(palette.Ink3) }
+        };
+        rm.Click += (_, _) =>
+        {
+            if (index >= 0 && index < _services.PlaybackStore.Queue.Count)
+            {
+                _services.PlaybackStore.RemoveQueueItem(index);
+                RenderQueueDrawer();
+            }
+        };
+        acts.Children.Add(rm);
+        Grid.SetColumn(acts, 2);
+        grid.Children.Add(acts);
+
+        var rowBtn = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(4, 2, 4, 2),
+            CornerRadius = new CornerRadius(11),
+            Background = isCurrent ? new SolidColorBrush(palette.Bg) : new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Content = grid
+        };
+        rowBtn.Click += async (_, _) =>
+        {
+            var idx = _services.PlaybackStore.Queue.IndexOf(track);
+            if (idx >= 0)
+            {
+                await _services.PlaybackStore.PlayQueueIndexAsync(idx);
+                RenderQueueDrawer();
+            }
+        };
+        return rowBtn;
+    }
+
+    private void OnDetachDrawerClick(object sender, RoutedEventArgs e) => _services.OpenDetachedQueueWindow();
+    private void OnCloseDrawerClick(object sender, RoutedEventArgs e) => RightDrawerBorder.Visibility = Visibility.Collapsed;
+
+    private async void OnRootShellKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (FocusManager.GetFocusedElement(RootShell.XamlRoot) is TextBox or AutoSuggestBox or PasswordBox) return;
+        if (e.Key == VirtualKey.Space)
+        {
+            e.Handled = true;
+            await _services.PlaybackStore.TogglePlayPauseAsync();
+        }
+        else if (e.Key == VirtualKey.Left)
+        {
+            e.Handled = true;
+            await _services.PlaybackStore.PreviousAsync();
+        }
+        else if (e.Key == VirtualKey.Right)
+        {
+            e.Handled = true;
+            await _services.PlaybackStore.NextAsync();
+        }
+    }
+
+    private void OnFocusSearchAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        SidebarSearchBox.Focus(FocusState.Programmatic);
+        args.Handled = true;
+    }
+
+    private void OnToggleImmersiveAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (ImmersiveOverlayHost.Visibility == Visibility.Visible) CloseImmersiveOverlay();
+        else OpenImmersiveOverlay();
+        args.Handled = true;
+    }
+
+    public void ToggleQueueDrawer() => OnToggleQueueDrawerClick(this, new RoutedEventArgs());
+
+    private void OnToggleQueueDrawerAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        OnToggleQueueDrawerClick(this, new RoutedEventArgs());
+        args.Handled = true;
+    }
+
+    private void OnToggleMuteAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        _services.PlaybackStore.ToggleMute();
+        args.Handled = true;
+    }
+
+    private void OnToggleDesktopLyricsAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        _services.ToggleDesktopLyrics();
+        args.Handled = true;
+    }
+
+    private async void OnPrevTrackAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await _services.PlaybackStore.PreviousAsync();
+    }
+
+    private async void OnNextTrackAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        await _services.PlaybackStore.NextAsync();
+    }
+
+    private void OnToggleFullScreenAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        ToggleImmersiveFullScreen();
+        args.Handled = true;
+    }
+
+    private void OnEscapeAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (GlobalPlaylistSheet.IsOpen)
+        {
+            GlobalPlaylistSheet.Close();
+            args.Handled = true;
+        }
+        else if (GlobalThemePanel.IsOpen)
+        {
+            GlobalThemePanel.Close();
+            args.Handled = true;
+        }
+        else if (GlobalEqualizerPanel.IsOpen)
+        {
+            GlobalEqualizerPanel.Close();
+            args.Handled = true;
+        }
+        else if (GlobalCommentsDrawer.IsOpen)
+        {
+            GlobalCommentsDrawer.Close();
+            args.Handled = true;
+        }
+        else if (DeviceSwitchDrawer.Visibility == Visibility.Visible)
+        {
+            DeviceSwitchDrawer.Visibility = Visibility.Collapsed;
+            args.Handled = true;
+        }
+        else if (RightDrawerBorder.Visibility == Visibility.Visible)
+        {
+            RightDrawerBorder.Visibility = Visibility.Collapsed;
+            args.Handled = true;
+        }
+        else if (_vm.IsImmersiveFullScreen)
+        {
+            ToggleImmersiveFullScreen();
+            args.Handled = true;
+        }
+        else if (ImmersiveOverlayHost.Visibility == Visibility.Visible)
+        {
+            CloseImmersiveOverlay();
+            args.Handled = true;
+        }
+    }
+}

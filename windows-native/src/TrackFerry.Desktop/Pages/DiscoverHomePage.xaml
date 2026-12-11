@@ -1,0 +1,170 @@
+<Page
+    x:Class="TrackFerry.Desktop.Pages.DiscoverHomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Transparent">
+
+    <Page.Resources>
+        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#18889A9E" />
+        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#28889A9E" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#662F7F8A" />
+        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#992F7F8A" />
+    </Page.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="28" Padding="32,10,32,116" HorizontalAlignment="Stretch">
+
+            <!-- 1. 顶部极简节奏头（去药丸胶囊、干净聚焦核心内容） -->
+            <Grid>
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <TextBlock Text="此刻" FontSize="28" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                    <TextBlock x:Name="DateTagText" Text="" FontSize="12.5" Foreground="{ThemeResource TfInk3Brush}" VerticalAlignment="Bottom" Margin="0,0,0,5" />
+                </StackPanel>
+
+                <Button
+                    Click="OnQuickWallClick"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="8,4"
+                    CornerRadius="8"
+                    ToolTipService.ToolTip="进入曲库">
+                    <TextBlock x:Name="LibraryPulseText" Text="" FontSize="12" Foreground="{ThemeResource TfInk3Brush}" />
+                </Button>
+            </Grid>
+
+            <!-- 2. 非对称编辑级主视觉双栏：左「此刻正在渡河」黑胶焦点卡 | 右「家中设备实况」 -->
+            <Grid ColumnSpacing="20">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.35*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 左主栏：黑胶探边大封面 + 曲目信息 + 立即播放/沉浸舞台/热评 -->
+                <Border
+                    CornerRadius="22"
+                    Background="{ThemeResource TfElevatedBrush}"
+                    BorderBrush="{ThemeResource TfLineBrush}"
+                    BorderThickness="1"
+                    Padding="24,22">
+                    <Grid ColumnSpacing="24">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 纯净立体高清封面（去掉探边黑胶，对齐 Web 审美） -->
+                        <Border
+                            Width="162"
+                            Height="162"
+                            VerticalAlignment="Center"
+                            CornerRadius="18"
+                            BorderBrush="{ThemeResource TfLineBrush}"
+                            BorderThickness="1"
+                            Tapped="OnOpenStageTapped"
+                            ToolTipService.ToolTip="点击进入渡口沉浸舞台">
+                            <Image x:Name="HeroCoverImage" Stretch="UniformToFill" />
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="10">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Ellipse Width="7" Height="7" Fill="{ThemeResource TfStoneBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="HeroStateLabel" Text="正在渡河 · 本机高保真" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource TfStoneBrush}" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="4">
+                                <TextBlock x:Name="HeroTrackTitle" Text="夜渡潮声" FontSize="22" FontWeight="Bold" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInkBrush}" />
+                                <TextBlock x:Name="HeroTrackMeta" Text="林渡舟 · 潮汐手记 · FLAC 96kHz/24bit" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TfInk2Brush}" />
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                <Button Click="OnHeroPlayToggleClick" CornerRadius="12" Padding="16,7" Background="{ThemeResource TfStoneBrush}" Foreground="{ThemeResource TfBgBrush}" BorderThickness="0">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon x:Name="HeroPlayIcon" Glyph="&#xE768;" FontSize="12" />
+                                        <TextBlock x:Name="HeroPlayText" Text="继续播放" FontSize="12.5" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Content="沉浸舞台" Click="OnOpenStageClick" CornerRadius="12" Padding="14,7" Background="{ThemeResource TfBgBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" FontSize="12.5" Foreground="{ThemeResource TfInkBrush}" />
+                                <Button Content="热评" Click="OnOpenHeroCommentsClick" CornerRadius="12" Padding="14,7" Background="{ThemeResource TfBgBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" FontSize="12.5" Foreground="{ThemeResource TfInkBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 右副栏：家中设备实况（TrackFerry 灵魂特色，区分查看与推歌） -->
+                <Border
+                    Grid.Column="1"
+                    CornerRadius="22"
+                    Background="{ThemeResource TfElevatedBrush}"
+                    BorderBrush="{ThemeResource TfLineBrush}"
+                    BorderThickness="1"
+                    Padding="20,18">
+                    <StackPanel Spacing="12">
+                        <Grid>
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="家中设备实况" FontSize="15.5" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" />
+                                <TextBlock x:Name="DevicesSummaryText" Text="在线音箱与电视" FontSize="11.5" Foreground="{ThemeResource TfInk3Brush}" />
+                            </StackPanel>
+                            <Button Content="音箱管理" Click="OnOpenSpeakersClick" HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent" BorderThickness="0" Padding="6,2" FontSize="12" Foreground="{ThemeResource TfStoneBrush}" />
+                        </Grid>
+                        <StackPanel x:Name="HomeDevicesStack" Spacing="8" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 3. 随手翻到的 · 随机抽选（双列紧凑真封面音轨网格 + 换一换，点一下直接播） -->
+            <StackPanel Spacing="14">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Text="随手翻到的" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                        <Button Click="OnPlayPicksDirectClick" CornerRadius="11" Padding="11,4" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1" ToolTipService.ToolTip="按顺序播放这几首">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE768;" FontSize="10" Foreground="{ThemeResource TfStoneBrush}" />
+                                <TextBlock Text="播这几首" FontSize="12" Foreground="{ThemeResource TfInkBrush}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Click="OnShuffleQuickPicksClick" CornerRadius="11" Padding="11,4" Background="{ThemeResource TfElevatedBrush}" BorderBrush="{ThemeResource TfLineBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon Glyph="&#xE72C;" FontSize="11" Foreground="{ThemeResource TfStoneBrush}" />
+                                <TextBlock Text="换一换" FontSize="12" Foreground="{ThemeResource TfInkBrush}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                    <Button Content="查看全部歌曲" Click="OnViewAllTracksClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                </Grid>
+
+                <Grid ColumnSpacing="18">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="QuickPickLeftCol" Spacing="6" />
+                    <StackPanel x:Name="QuickPickRightCol" Grid.Column="1" Spacing="6" />
+                </Grid>
+            </StackPanel>
+
+            <!-- 4. 精选唱片（无多余边框杂音、纯粹高清大封面） -->
+            <StackPanel Spacing="14">
+                <Grid>
+                    <TextBlock Text="精选唱片" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                    <Button Content="全部专辑" Click="OnViewAllAlbumsClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                </Grid>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="AlbumsRail" Orientation="Horizontal" Spacing="18" />
+                </ScrollViewer>
+            </StackPanel>
+
+            <!-- 5. 我的歌单 -->
+            <StackPanel Spacing="14">
+                <Grid>
+                    <TextBlock Text="我的歌单" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource TfInkBrush}" VerticalAlignment="Center" />
+                    <Button Content="全部歌单" Click="OnViewAllPlaylistsClick" HorizontalAlignment="Right" Background="Transparent" BorderThickness="0" FontSize="12.5" Foreground="{ThemeResource TfInk2Brush}" />
+                </Grid>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="PlaylistsRail" Orientation="Horizontal" Spacing="18" />
+                </ScrollViewer>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

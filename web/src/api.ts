@@ -55,8 +55,9 @@ export interface PlaylistResume { ref: string; track_id?: number; online?: strin
 export interface PlaylistProgress { track_id?: number; online?: string; position_ms: number; finished?: boolean; session_ms: number; sampled_ms: number }
 export interface WriteTarget extends PlaylistSource { status: 'changed' | 'unchanged' | 'queued' | 'skipped' | 'failed'; message?: string }
 export interface FavoriteState { favorite: boolean; locations?: PlaylistSource[] | null; targets?: WriteTarget[] }
+export interface ListManager { id: number; name: string }
 /** 网易云的歌单同步过来的（mirror）和榜单（chart）只能看。 */
-export interface ListInfo extends Playlist { coverId?: string; trackCount: number; local?: boolean; kind?: 'mirror' | 'chart'; read_only?: boolean; source?: string; liked?: boolean; synced_ms?: number; sync_error?: string; library?: number }
+export interface ListInfo extends Playlist { coverId?: string; trackCount: number; local?: boolean; kind?: 'mirror' | 'chart'; read_only?: boolean; source?: string; liked?: boolean; synced_ms?: number; sync_error?: string; library?: number; can_manage?: boolean; managers?: ListManager[] }
 export type EntryState = 'library' | 'online' | 'missing';
 /** A song to keep: one of the library, or an online one by its key. */
 export type SongRef = { track_id: number; key?: undefined } | { key: string; track_id?: undefined; title?: string; artist?: string; album?: string };
@@ -228,9 +229,23 @@ export interface Alarm {
   next?: AlarmPreviewItem[];
   calendar_warning?: string;
   active?: AlarmActive | null;
+  can_edit?: boolean;
+  created_by?: number;
+  created_by_name?: string;
 }
 
-export type AlarmDraft = Omit<Alarm, 'id' | 'device_name' | 'last_run_at' | 'last_status' | 'last_error' | 'next' | 'calendar_warning' | 'active'>;
+export type AlarmDraft = Omit<Alarm, 'id' | 'device_name' | 'last_run_at' | 'last_status' | 'last_error' | 'next' | 'calendar_warning' | 'active' | 'can_edit' | 'created_by' | 'created_by_name'>;
+
+/** 只挑闹钟本身的设置：列表里带回的音箱名、下次响铃、运行状态等不能原样提交，服务端会拒收多余字段。 */
+export function alarmDraft(a: AlarmDraft): AlarmDraft {
+  return {
+    name: a.name, enabled: a.enabled, device_id: a.device_id, hour: a.hour, minute: a.minute,
+    repeat_kind: a.repeat_kind, weekdays_mask: a.weekdays_mask, source_kind: a.source_kind,
+    source_ref: a.source_ref, source_label: a.source_label, shuffle: a.shuffle, end_mode: a.end_mode,
+    end_value: a.end_value, volume: a.volume, restore_volume: a.restore_volume,
+    conflict_mode: a.conflict_mode, fallback_tone: a.fallback_tone,
+  };
+}
 
 export type SyncOutcome = 'ok' | 'empty' | 'relink_required' | 'error';
 
@@ -590,6 +605,42 @@ export interface TakeoverRun {
   steps: RunStep[];
 }
 
+export interface SessionUser {
+  id: number;
+  username?: string;
+  name: string;
+  role: 'admin' | 'member';
+}
+
+export interface SessionCan {
+  settings: boolean;
+  alarm_devices: '*' | string[];
+  manage_lists: 'all' | 'some';
+}
+
+export interface UserRecord {
+  id: number;
+  username: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  disabled: boolean;
+  created_at: string;
+  device_count: number;
+  list_ids: string[];
+  alarm_devices: string[];
+}
+
+export interface UserDevice {
+  kind: 'web' | 'client';
+  id: string;
+  name: string;
+  platform?: string;
+  last_seen_at?: string;
+  last_link?: string;
+  created_at?: string;
+  current?: boolean;
+}
+
 export interface Session {
   setup_required: boolean;
   /** 飞牛应用包的安装。 */
@@ -597,6 +648,9 @@ export interface Session {
   /** 还没设密码时服务端直接给的初始化码；只有飞牛应用包会给，设好就没了。 */
   setup_code?: string;
   authenticated: boolean;
+  multi_user?: boolean;
+  user?: SessionUser;
+  can?: SessionCan;
   build: { version: string; commit: string };
 }
 
@@ -755,7 +809,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
     /* non-JSON error page */
   }
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/password') && !path.startsWith('/api/xiaomi/password') && !(path === '/api/feiniu' && method === 'POST')) onUnauthorized();
+    if (res.status === 401 && !path.startsWith('/api/login') && !path.startsWith('/api/password') && !path.startsWith('/api/me/password') && !path.startsWith('/api/xiaomi/password') && !(path === '/api/feiniu' && method === 'POST')) onUnauthorized();
     throw new ApiError(res.status, data?.error ?? 'http_' + res.status, data?.message ?? (res.status >= 502 && res.status <= 504 ? 'TrackFerry 这会儿没回话，可能正在重启，稍后再试' : res.status >= 500 ? 'TrackFerry 出了点问题，稍后再试' : `没办成（${res.status}）`), data?.detail);
   }
   // 只认平台状态表和服务器列表：搜歌结果里的 sources 不带角标，拿它当「没角标」会把角标清掉。
@@ -802,9 +856,21 @@ export const api = {
   setPublicURL: (url: string) => request<PublicURL>('PUT', '/api/public-url', { url }),
   clearPublicURL: () => request<PublicURL>('PUT', '/api/public-url', { empty: true }),
   checkPublicURL: (url: string) => request<PublicURLCheck>('POST', '/api/public-url/check', { url }),
-  login: (password: string, remember: boolean) => request('POST', '/api/login', { password, remember }),
+  login: (password: string, remember: boolean, username?: string) => request('POST', '/api/login', { ...(username ? { username } : {}), password, remember }),
   logout: () => request('POST', '/api/logout'),
-  changePassword: (current: string, next: string) => request('POST', '/api/password', { current, new: next }),
+  changePassword: (current: string, next: string) => request('PUT', '/api/me/password', { current, new: next }),
+  meDevices: () => request<{ devices: UserDevice[] }>('GET', '/api/me/devices'),
+  kickMeDevice: (kind: 'web' | 'client', devId: string) => request<void>('DELETE', `/api/me/devices/${kind}/${encodeURIComponent(devId)}`),
+  users: () => request<{ users: UserRecord[] }>('GET', '/api/users'),
+  createUser: (d: { username: string; display_name: string; password: string }) => request<UserRecord>('POST', '/api/users', d),
+  updateUser: (id: number, d: { display_name?: string; disabled?: boolean }) => request<UserRecord>('PATCH', `/api/users/${id}`, d),
+  resetUserPassword: (id: number, password: string) => request<{ ok: boolean }>('PUT', `/api/users/${id}/password`, { password }),
+  deleteUser: (id: number) => request<void>('DELETE', `/api/users/${id}`),
+  userDevices: (id: number) => request<{ devices: UserDevice[] }>('GET', `/api/users/${id}/devices`),
+  kickUserDevice: (id: number, kind: 'web' | 'client', devId: string) => request<void>('DELETE', `/api/users/${id}/devices/${kind}/${encodeURIComponent(devId)}`),
+  userAlarmDevices: (id: number) => request<{ device_ids: string[] }>('GET', `/api/users/${id}/alarm-devices`),
+  setUserAlarmDevices: (id: number, device_ids: string[]) => request<{ device_ids: string[] }>('PUT', `/api/users/${id}/alarm-devices`, { device_ids }),
+  setListManagers: (id: string, user_ids: number[]) => request<{ managers: ListManager[] }>('PUT', `/api/lists/${encodeURIComponent(id)}/managers`, { user_ids }),
 
   xiaomi: () => request<{ account: Account; qr?: QRStatus }>('GET', '/api/xiaomi'),
   unlink: () => request<{ account: Account }>('DELETE', '/api/xiaomi'),
@@ -937,12 +1003,12 @@ export const api = {
   rename: (name: string) => request<{ name: string }>('PUT', '/api/me', { name }),
   favorites: (from = 0, source = '', limit = 0) => request<{ tracks: Track[] | null; entries?: ListEntry[]; total: number; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null }>('GET', `/api/library/favorites?from=${from}&source=${encodeURIComponent(source)}${limit ? `&limit=${limit}` : ''}`),
   playlists: (source?: string) => request<{ playlists: ListInfo[]; sources?: PlaylistSource[]; unavailable?: PlaylistSource[] | null; linked?: boolean; home?: ListsHome['home']; writable?: boolean }>('GET', `/api/library/playlists${source ? `?source=${encodeURIComponent(source)}` : ''}`),
-  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
+  playlist: (guid: string) => request<{ name: string; coverId?: string; local: boolean; from?: string; tracks: Track[]; entries: ListEntry[]; total: number; random_excluded: boolean; listening: PlaylistListening; resume?: PlaylistResume | null; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/library/playlists/${encodeURIComponent(guid)}`),
   setPlaylistListening: (id: string, rules: PlaylistListening) => request<PlaylistListening>('PUT', `/api/lists/${encodeURIComponent(id)}/listening`, rules),
   setRandomExcluded: (id: string, exclude: boolean) => request<{ random_excluded: boolean }>('PUT', `/api/lists/${encodeURIComponent(id)}/random-exclusion`, { exclude }),
   listCovers: () => request<{ ids: string[] }>('GET', '/api/lists/covers'),
   listCover: (id: string, file?: File) => request<void>(file ? 'PUT' : 'DELETE', `/api/lists/${encodeURIComponent(id)}/cover`, file),
-  listDetail: (id: string) => request<{ list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary; random_excluded: boolean }>('GET', `/api/lists/${encodeURIComponent(id)}`),
+  listDetail: (id: string) => request<{ list: ListInfo; entries: ListEntry[]; tracks: Track[]; summary: ListSummary; random_excluded: boolean; can_manage?: boolean; managers?: ListManager[] }>('GET', `/api/lists/${encodeURIComponent(id)}`),
   deleteList: (id: string) => request<void>('DELETE', `/api/lists/${encodeURIComponent(id)}`),
   importList: (name: string, items: { title: string; artist: string }[]) => request<{ list: ListInfo; added: number; cut: number; summary: ListSummary }>('POST', '/api/lists/import', { name, items }),
   neteaseLists: () => request<{ lists: ListInfo[]; linked: boolean }>('GET', '/api/lists/netease'),
@@ -977,8 +1043,8 @@ export const api = {
     request<ConfigImportReport>('POST', `/api/config/import${dryRun ? '?dry_run=1' : ''}`, options ? { backup, options } : backup),
   alarms: () => request<{ alarms: Alarm[]; years: number[]; calendar?: CalendarStatus }>('GET', '/api/alarms'),
   refreshCalendar: () => request<CalendarStatus>('POST', '/api/alarms/calendar/refresh'),
-  createAlarm: (a: AlarmDraft) => request<Alarm>('POST', '/api/alarms', a),
-  updateAlarm: (id: number, a: AlarmDraft) => request<Alarm>('PUT', `/api/alarms/${id}`, a),
+  createAlarm: (a: AlarmDraft) => request<Alarm>('POST', '/api/alarms', alarmDraft(a)),
+  updateAlarm: (id: number, a: AlarmDraft) => request<Alarm>('PUT', `/api/alarms/${id}`, alarmDraft(a)),
   deleteAlarm: (id: number) => request<{ ok: boolean }>('DELETE', `/api/alarms/${id}`),
   previewAlarm: (p: { hour: number; minute: number; repeat_kind: AlarmRepeat; weekdays_mask: number }) =>
     request<{ items: AlarmPreviewItem[]; warning?: string }>('POST', '/api/alarms/preview', p),

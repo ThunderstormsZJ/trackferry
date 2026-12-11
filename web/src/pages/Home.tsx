@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import type { Command, Device, LayerName, ObserverStatus, Route, TakeoverRun } from '../api';
 import { api, ApiError } from '../api';
+import { useSession } from '../session';
 import { Cover } from '../components/Cover';
 import { AcquireButton } from '../components/Acquire';
 import { AddTo } from '../components/AddTo';
@@ -188,11 +189,16 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
   const log = useRef<HTMLDivElement>(null);
   const raft = useRef<HTMLDivElement>(null);
 
+  const { canSettings } = useSession();
   // 定时刷新和播放引起的刷新会叠在一起；只用最后发出的那次，先发后到的丢掉。
   const asked = useRef(0);
   useEffect(() => { asked.current = 0; return () => { asked.current = -1; }; }, []);
   const refresh = useCallback(async () => {
     if (asked.current < 0) return;
+    if (!canSettings) {
+      setCmds((cur) => cur ?? []);
+      return;
+    }
     const mine = ++asked.current;
     try {
       const [o, c, r, srcs] = await Promise.all([api.observer(), api.commands(0, PAGE), api.takeoverRuns(200), api.sources().catch(() => null)]);
@@ -216,7 +222,7 @@ export function Home({ devices, navigate, onRelink }: HomeProps) {
     } catch (e) {
       if (mine === asked.current) setError((e as ApiError).message);
     }
-  }, []);
+  }, [canSettings]);
   useEffect(() => {
     refresh();
     const t = setInterval(() => { if (!document.hidden) refresh(); }, 8000);

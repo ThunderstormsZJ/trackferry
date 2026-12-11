@@ -1,7 +1,8 @@
 import { lookFor } from './Search';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { api, ApiError, shelfList, type ShelfPage, type Album, type Artist, type CatalogPage, type Collection, type Device, type FeiniuInfo, type LibraryStatus, type ListEntry, type ListInfo, type ListSummary, type Missing, type NeteaseMineList, type Playlist, type PlaylistListening, type PlaylistSource, type Shelf, type Track } from '../api';
+import { api, ApiError, shelfList, type ShelfPage, type Album, type Artist, type CatalogPage, type Collection, type Device, type FeiniuInfo, type LibraryStatus, type ListEntry, type ListInfo, type ListSummary, type Missing, type NeteaseMineList, type Playlist, type PlaylistListening, type PlaylistSource, type Shelf, type Track, type UserRecord } from '../api';
+import { useSession } from '../session';
 import { useOnNow } from '../onNow';
 import { Cover } from '../components/Cover';
 import { AcquireQueue, acquireChanged, downloadIcon, useAcquire } from '../components/Acquire';
@@ -344,14 +345,17 @@ function RandomRule({ id, excluded, listening, onChanged, album }: { id: string;
 function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Device[]; navigate: Nav }) {
   useEffect(() => { keepNext = true; }, []);
   useBackdrop();
+  const { isAdmin } = useSession();
   const [list, setList] = useState<Awaited<ReturnType<typeof api.playlist>> | null>(null);
   const { shown, grow } = useGrow();
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<'rename' | 'delete' | null>(null);
+  const [editing, setEditing] = useState<'rename' | 'delete' | 'managers' | null>(null);
   const [newName, setNewName] = useState('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
+  const [pickedMgrs, setPickedMgrs] = useState<number[]>([]);
   const collection = { source: 'playlist' as const, id: guid };
   const from = { collection };
   const load = () => { api.playlist(guid).then((r) => { setList(r); setError(null); }).catch((e) => setError((e as ApiError).message)); };
@@ -360,6 +364,13 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
   const key = q.trim().toLowerCase();
   // 一直按条目列：每一行都带着它在歌单里的位置，才能从歌单里移除。
   const mixed = (list?.entries ?? []).filter((e) => !key || `${e.title} ${e.artist} ${e.album ?? ''}`.toLowerCase().includes(key));
+  const canManage = list?.can_manage !== false;
+  const openManagers = () => {
+    setEditError('');
+    setPickedMgrs((list?.managers ?? []).map((m) => m.id));
+    setEditing('managers');
+    api.users().then((r) => setAllUsers((r.users ?? []).filter((u) => u.role === 'member' && !u.disabled))).catch((e) => setEditError((e as ApiError).message));
+  };
   const edit = async () => {
     if (saving || !editing) return;
     setSaving(true);
@@ -369,6 +380,11 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
         await api.deleteList(guid);
         listsChanged();
         navigate({ page: 'library', kind: 'playlists' });
+      } else if (editing === 'managers') {
+        const r = await api.setListManagers(guid, pickedMgrs);
+        setList((old) => old && { ...old, managers: r.managers });
+        setEditing(null);
+        listsChanged();
       } else {
         const renamed = await api.renameList(guid, newName);
         setList((old) => old && { ...old, name: renamed.name });
@@ -385,32 +401,62 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
       {!list && !error && <div className="boot"><span className="spinner" /></div>}
       {list && <>
         <header className="fixed-head list-overview">
-          <EditableListCover id={guid} cover={list.coverId} title={list.name} />
+          {canManage ? <EditableListCover id={guid} cover={list.coverId} title={list.name} /> : <ListCover id={guid} cover={list.coverId} title={list.name} size={600} />}
           <div>
             <p className="fixed-kind">{list.local ? 'TrackFerry 本地歌单' : list.from || '曲库歌单'}</p>
             <div className="list-head"><h1>{list.name}</h1><span className="num">{list.total.toLocaleString('zh-CN')} 首</span>{list.total > 0 && <Play what={list.resume ? { ...from, ref: list.resume.ref, start: list.resume.track_id, at: list.resume.position_ms } : from} title={`歌单${list.name}`} devices={devices} label={list.resume ? '继续播放' : '播放歌单'} />}</div>
+            {list.managers && list.managers.length > 0 && (
+              <p className="list-managers-badge muted">由 {list.managers.map((m) => m.name).join('、')} 管理</p>
+            )}
             {list.resume && <div className="fixed-acts"><small className="muted">上次听到第 {list.resume.index + 1} 首 · {list.resume.title} · {length(list.resume.position_ms)}</small><Play what={{ ...from, ref: list.entries.find((e) => e.state !== 'missing')?.ref }} title={`从头播放${list.name}`} devices={devices} label="从头播放" /></div>}
-            {list.local && <div className="fixed-acts">
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
-            </div>}
+            <div className="fixed-acts">
+              {list.local && canManage && (
+                <>
+                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setNewName(list.name); setEditError(''); setEditing('rename'); }}>重命名</button>
+                  <button type="button" className="btn btn-quiet btn-small" onClick={() => { setEditError(''); setEditing('delete'); }}>删除歌单</button>
+                </>
+              )}
+              {isAdmin && (
+                <button type="button" className="btn btn-quiet btn-small" onClick={openManagers}>管理者</button>
+              )}
+            </div>
           </div>
         </header>
-        {editing && <Sheet title={editing === 'delete' ? '删除歌单' : '重命名歌单'} onClose={() => { if (!saving) setEditing(null); }}>
+        {editing && <Sheet title={editing === 'delete' ? '删除歌单' : editing === 'managers' ? '歌单管理者' : '重命名歌单'} onClose={() => { if (!saving) setEditing(null); }}>
           <form className="new-list" onSubmit={(e) => { e.preventDefault(); void edit(); }}>
             {editing === 'delete' ? <p>删除「{list.name}」？里面的歌曲会留在曲库和收藏中。</p>
+              : editing === 'managers' ? (
+                <>
+                  <p className="muted">勾选可以删歌、改名、删歌单的家庭成员；不勾选任何成员时所有人都能删改。{!list.local && '注意：该歌单存在曲库服务器上，在对方 App 中直接删歌无法拦截。'}</p>
+                  {allUsers.length === 0 ? <p className="muted">还没有家庭成员，请先在「设置 → 家庭成员」添加。</p> : (
+                    <div className="check-grid">
+                      {allUsers.map((u) => (
+                        <label key={u.id} className="check-item">
+                          <input
+                            type="checkbox"
+                            checked={pickedMgrs.includes(u.id)}
+                            disabled={saving}
+                            onChange={(e) => setPickedMgrs((prev) => e.target.checked ? Array.from(new Set([...prev, u.id])) : prev.filter((id) => id !== u.id))}
+                          />
+                          <span>{u.display_name}（{u.username}）</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )
               : <label>歌单名称<input value={newName} maxLength={40} onChange={(e) => setNewName(e.target.value)} disabled={saving} /></label>}
             {editError && <p className="field-error" role="alert">{editError}</p>}
             <div className="new-list-actions">
               <button type="button" className="btn btn-small btn-quiet" disabled={saving} onClick={() => setEditing(null)}>取消</button>
-              <button type="submit" className={`btn btn-small ${editing === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={saving || editing === 'rename' && !newName.trim()}>{saving ? '正在处理' : editing === 'delete' ? '确认删除' : '保存名称'}</button>
+              <button type="submit" className={`btn btn-small ${editing === 'delete' ? 'btn-danger' : 'btn-primary'}`} disabled={saving || (editing === 'rename' && !newName.trim())}>{saving ? '正在处理' : editing === 'delete' ? '确认删除' : editing === 'managers' ? '保存管理者' : '保存名称'}</button>
             </div>
           </form>
         </Sheet>}
-        <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />
+        {canManage && <RandomRule id={guid} excluded={!!list.random_excluded} listening={list.listening} onChanged={load} />}
         {list.entries.some((e) => e.why) && <Notice tone="info" title={`有 ${list.entries.filter((e) => e.why).length} 首刚试过放不了，放的时候会自动跳过`}>多是会员歌，或者平台下架了，别家也找不到。半天后会再试；点那一首可以去搜别的版本，补进曲库也能放。</Notice>}
         {list.total > 30 && <Filter q={q} setQ={setQ} label="在这个歌单里找" />}
-        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={{ id: guid, name: list.name }} />
+        <MixedEntries entries={mixed.slice(0, shown)} collection={collection} devices={devices} navigate={navigate} list={canManage ? { id: guid, name: list.name } : undefined} />
         {q.trim() && !mixed.length && <p className="muted">这个歌单里没有找到。</p>}
         {shown < mixed.length && <More onMore={grow} />}
         {list.total === 0 && <p className="muted">这个歌单还是空的。</p>}
@@ -420,6 +466,8 @@ function PlaylistPage({ guid, devices, navigate }: { guid: string; devices: Devi
 }
 
 function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
+  // 飞牛音乐的连接状态只有管理员能读；成员不去请求，页面照样显示曲库
+  const { canSettings } = useSession();
   const [shelf, setShelf] = useState<Shelf | null>(() => (keepNext || Date.now() - keptAt < DRAW ? keptShelf : null));
   const fresh = useRef(!shelf);
   const [drawing, setDrawing] = useState(false);
@@ -438,7 +486,7 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
     let on = true;
     const load = async () => {
       try {
-        const [l, f] = await Promise.all([api.library(), api.feiniu()]);
+        const [l, f] = await Promise.all([api.library(), canSettings ? api.feiniu().catch(() => null) : Promise.resolve(null)]);
         if (!on) return;
         setLib(keptLib = l.library);
         setFn(keptFn = f);
@@ -458,7 +506,7 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
     load();
     const t = setInterval(() => { if (!document.hidden) load(); }, running ? 1500 : 30000);
     return () => { on = false; clearInterval(t); };
-  }, [running]);
+  }, [running, canSettings]);
 
   const redraw = async () => {
     setDrawing(true);
@@ -476,7 +524,7 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
     }
   };
 
-  if (!lib || !fn) return error ? <Notice tone="error" title={error} /> : <div className="boot"><span className="spinner" /></div>;
+  if (!lib || (canSettings && !fn && !error)) return error ? <Notice tone="error" title={error} /> : <div className="boot"><span className="spinner" /></div>;
   const n = (v: number) => v.toLocaleString('zh-CN');
   const artists = shelf?.artists ?? [];
   const newest = shelf?.newest ?? [];
@@ -489,8 +537,8 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
   </>;
 
   // 曲库的来源，按先后：飞牛音乐、Navidrome、Jellyfin、Emby、音乐文件夹，可以同时开几个。
-  const names = (fn.use?.order ?? []).map((k) => k === 'files' ? '音乐文件夹' : fn.use!.servers.find((x) => x.kind === k)?.name ?? k);
-  const from = names.length ? names.join('、') : fn.use ? undefined : fn.feiniu.linked ? '飞牛音乐' : undefined;
+  const names = (fn?.use?.order ?? []).map((k) => k === 'files' ? '音乐文件夹' : fn?.use?.servers.find((x) => x.kind === k)?.name ?? k);
+  const from = names.length ? names.join('、') : fn?.use ? undefined : fn?.feiniu.linked ? '飞牛音乐' : undefined;
   const syncing = names.filter((x) => x !== '音乐文件夹');
 
   return (
@@ -504,14 +552,14 @@ function Front({ devices, navigate }: { devices: Device[]; navigate: Nav }) {
         </a>
       </header>
       {error && <Notice tone="error" title={error} />}
-      {fn.feiniu.expired ? (
+      {fn?.feiniu.expired ? (
         <Notice tone="error" title="飞牛音乐的登录已失效">
           <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>重新登录</button></div>
         </Notice>
       ) : !from && !running && lib.tracks === 0 && (
         <Notice tone="warn" title="曲库还是空的">
-          <p>连接飞牛音乐、Navidrome、Jellyfin 或 Emby，或者把音乐文件夹只读挂载到容器的 /music。</p>
-          <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>去设置</button></div>
+          <p>{canSettings ? '连接飞牛音乐、Navidrome、Jellyfin 或 Emby，或者把音乐文件夹只读挂载到容器的 /music。' : '请管理员在设置里连接曲库。'}</p>
+          {canSettings && <div className="notice-actions"><button className="btn btn-small" onClick={() => navigate({ page: 'account' })}>去设置</button></div>}
         </Notice>
       )}
 

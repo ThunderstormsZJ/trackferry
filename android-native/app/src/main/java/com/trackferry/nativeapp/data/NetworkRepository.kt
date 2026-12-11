@@ -57,6 +57,9 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.abs
 
 /**
@@ -100,7 +103,127 @@ class NetworkRepository(
     )
 
     private val mirrorFile: File get() = File(filesDir, "library_mirror.json")
+    private val libraryStateFile: File get() = File(filesDir, "library_state.json")
     private val rustDbFile: File get() = File(filesDir, "tf_library.sqlite3")
+    private val mirrorAccess = ReentrantReadWriteLock()
+    @Volatile private var sqliteMirror = 0L
+    private val openedArtists = ConcurrentHashMap<String, Artist>()
+
+    private fun ensureSqliteMirror(): Long {
+        if (!TfCoreBridge.isNativeAvailable) return 0L
+        return mirrorAccess.write {
+            if (sqliteMirror == 0L) {
+                filesDir.mkdirs()
+                sqliteMirror = TfCoreBridge.openMirror(rustDbFile.absolutePath)
+            }
+            sqliteMirror
+        }
+    }
+
+    private fun mirrorCall(handle: Long, command: String): JSONObject? = mirrorAccess.read {
+        if (handle == 0L || handle != sqliteMirror) null else TfCoreBridge.mirrorCall(handle, command)
+    }
+
+    private fun mirrorResult(handle: Long, command: String): Any? {
+        val response = mirrorCall(handle, command) ?: error("本地曲库已关闭")
+        check(response.optBoolean("ok")) { response.optString("error", "本地曲库操作失败") }
+        return response.opt("data").takeUnless { it == JSONObject.NULL }
+    }
+
+    private fun mirrorQuery(command: JSONObject): Any? {
+        val handle = sqliteMirror
+        if (handle == 0L) return null
+        return runCatching { mirrorResult(handle, command.toString()) }.getOrNull()
+    }
+
+    private fun mirrorBaseUrl(): String {
+        val cfg = serverConfigProvider()
+        return resolveConnection()?.first ?: cfg.lanUrl.ifBlank { cfg.wanUrl }.trimEnd('/')
+    }
+
+    private fun mirrorTrack(obj: JSONObject): Track {
+        val track = ClientApiService.parseTrackObject(obj, mirrorBaseUrl(), "", activeQualityKey())
+        return track.copy(isOfflineCached = track.id in _library.value.downloadedTrackIds)
+    }
+
+    private fun <T> mirrorRows(array: JSONArray?, convert: (JSONObject) -> T): List<T> = buildList {
+        if (array != null) for (index in 0 until array.length()) {
+            array.optJSONObject(index)?.let { add(convert(it)) }
+        }
+    }
+
+    internal data class CatalogPage<T>(val rows: List<T>, val next: JSONObject?, val reset: Boolean)
+
+    private fun <T> mirrorPage(
+        kind: String, after: JSONObject?, limit: Int, order: String = "default", convert: (JSONObject) -> T,
+    ): CatalogPage<T>? {
+        val page = mirrorQuery(JSONObject().put("op", "page").put("kind", kind).put("limit", limit)
+            .put("after", after ?: JSONObject.NULL).put("order", order)) as? JSONObject ?: return null
+        return CatalogPage(mirrorRows(page.optJSONArray("rows"), convert),
+            page.optJSONObject("next"), page.optBoolean("reset"))
+    }
+
+    internal fun albumPage(after: JSONObject?, limit: Int = 60, order: String = "default"): CatalogPage<Album>? =
+        mirrorPage("albums", after, limit, order) { ClientApiService.parseMirrorAlbum(it, mirrorBaseUrl()) }
+
+    internal fun artistPage(after: JSONObject?, limit: Int = 60, order: String = "default"): CatalogPage<Artist>? =
+        mirrorPage("artists", after, limit, order) {
+            ClientApiService.parseMirrorArtist(it, mirrorBaseUrl()).also { artist -> openedArtists[artist.id] = artist }
+        }
+
+    internal fun findArtist(id: String): Artist? = openedArtists[id]
+
+    internal fun findArtistByName(name: String): Artist? =
+        (mirrorQuery(JSONObject().put("op", "artist_by_name").put("name", name)) as? JSONObject)
+            ?.let { ClientApiService.parseMirrorArtist(it, mirrorBaseUrl()) }
+
+    internal fun findAlbum(id: String): Album? =
+        (mirrorQuery(JSONObject().put("op", "album").put("id", id)) as? JSONObject)
+            ?.let { ClientApiService.parseMirrorAlbum(it, mirrorBaseUrl()) }
+
+    internal fun tracksForAlbum(id: String): List<Track>? =
+        (mirrorQuery(JSONObject().put("op", "album_tracks").put("id", id)) as? JSONArray)
+            ?.let { mirrorRows(it, ::mirrorTrack) }
+
+    internal fun favoriteTracks(limit: Int = 0): List<Track>? =
+        (mirrorQuery(JSONObject().put("op", "favorites").put("limit", limit)) as? JSONArray)
+            ?.let { mirrorRows(it, ::mirrorTrack) }
+
+    internal data class LibraryShelf(val tracks: List<Track>, val albums: List<Album>)
+
+    internal suspend fun randomLibraryShelf(previous: LibraryShelf?): LibraryShelf? = withContext(Dispatchers.IO) {
+        val request = JSONObject().put("op", "shelf")
+            .put("previous_tracks", JSONArray(previous?.tracks.orEmpty().map(Track::id)))
+            .put("previous_albums", JSONArray(previous?.albums.orEmpty().map(Album::id)))
+        val sample = mirrorQuery(request) as? JSONObject ?: return@withContext null
+        val baseUrl = mirrorBaseUrl()
+        LibraryShelf(
+            tracks = mirrorRows(sample.optJSONArray("tracks"), ::mirrorTrack),
+            albums = mirrorRows(sample.optJSONArray("albums")) { ClientApiService.parseMirrorAlbum(it, baseUrl) },
+        )
+    }
+
+    internal suspend fun tracksForPlaylist(ids: List<String>): List<Track> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        val request = JSONObject().put("op", "tracks_by_ids").put("ids", JSONArray(ids))
+        val rows = mirrorQuery(request) as? JSONArray
+        if (rows == null) ids.mapNotNull(::getTrack) else mirrorRows(rows, ::mirrorTrack)
+    }
+
+    private fun publishMirror(stats: JSONObject) {
+        mirrorVersion = stats.optLong("version")
+        catalogTag = stats.optString("catalog_tag")
+        val tracks = mirrorPage("tracks", null, 60, convert = ::mirrorTrack)?.rows.orEmpty()
+        val albums = albumPage(null, 24)?.rows.orEmpty()
+        val artists = artistPage(null, 24)?.rows.orEmpty()
+        _library.update { current ->
+            current.copy(
+                tracks = tracks, albums = albums, artists = artists,
+                trackCount = stats.optInt("track_count"), albumCount = stats.optInt("album_count"),
+                artistCount = stats.optInt("artist_count"), catalogRevision = current.catalogRevision + 1,
+            )
+        }
+    }
 
     @Volatile
     private var rustDbHandle: Long = 0L
@@ -108,6 +231,7 @@ class NetworkRepository(
     @Synchronized
     private fun ensureRustLibraryHandle(): Long {
         if (!TfCoreBridge.isNativeAvailable) return 0L
+        if (ensureSqliteMirror() != 0L) return 0L
         if (rustDbHandle != 0L) return rustDbHandle
         runCatching {
             filesDir.mkdirs()
@@ -122,6 +246,8 @@ class NetworkRepository(
         val trimmed = query.trim()
         val snapTracks = _library.value.tracks
         if (trimmed.isEmpty()) return snapTracks.take(limit)
+        val indexed = mirrorQuery(JSONObject().put("op", "search").put("query", trimmed).put("limit", limit))
+        if (indexed is JSONArray) return mirrorRows(indexed, ::mirrorTrack)
         val handle = ensureRustLibraryHandle()
         if (handle != 0L) {
             val res = TfCoreBridge.searchTracksJson(handle, trimmed, limit)
@@ -147,6 +273,8 @@ class NetworkRepository(
     /** 按歌手查询曲库曲目：优先走 Rust `tf-core` 同源简繁与合唱拆词索引，未命中或无原生库时回退内存过滤。 */
     fun tracksForArtist(artistName: String, artistId: String = ""): List<Track> {
         val snapTracks = _library.value.tracks
+        val indexed = mirrorQuery(JSONObject().put("op", "artist_tracks").put("name", artistName))
+        if (indexed is JSONArray) return mirrorRows(indexed, ::mirrorTrack)
         val handle = ensureRustLibraryHandle()
         if (handle != 0L && artistName.isNotBlank()) {
             val res = TfCoreBridge.tracksByArtistJson(handle, artistName)
@@ -269,6 +397,7 @@ class NetworkRepository(
 
     override fun getTrack(trackId: String): Track? {
         return _library.value.tracks.firstOrNull { it.id == trackId }
+            ?: (mirrorQuery(JSONObject().put("op", "track").put("id", trackId)) as? JSONObject)?.let(::mirrorTrack)
             ?: playlistTracksCache.values.flatten().firstOrNull { it.id == trackId }
             ?: searchCache.values.flatten().firstOrNull { it.id == trackId }
             ?: chartsCache.values.flatten().flatMap { it.items }.map { it.track }.firstOrNull { it.id == trackId }
@@ -401,17 +530,16 @@ class NetworkRepository(
                 _dataRevision.update { it + 1 }
             }
         }
-        return PinyinSearch.searchTracks(_library.value.tracks, q)
+        return searchLocalTracks(q)
     }
 
     override fun toggleFavorite(trackId: String) {
-        var nextFav = false
         val targetTrack = getTrack(trackId)
+        val nextFav = targetTrack?.isFavorite != true
         _library.update { snap ->
             snap.copy(
                 tracks = snap.tracks.map { t ->
                     if (t.id == trackId) {
-                        nextFav = !t.isFavorite
                         t.copy(isFavorite = nextFav)
                     } else t
                 }
@@ -419,6 +547,12 @@ class NetworkRepository(
         }
         persistMirrorAsync()
         scope.launch {
+            val handle = sqliteMirror
+            if (handle != 0L) syncMutex.withLock {
+                mirrorCall(handle, JSONObject().put("op", "set_favorite").put("id", trackId)
+                    .put("enabled", nextFav).toString())
+                _library.update { it.copy(catalogRevision = it.catalogRevision + 1) }
+            }
             val (baseUrl, token) = resolveConnection() ?: return@launch
             val numericId = trackId.toLongOrNull()
             val onlineKey = if (numericId == null) trackId.removePrefix("online:") else null
@@ -828,16 +962,24 @@ class NetworkRepository(
             )
         )
         _dataRevision.update { it + 1 }
+        openedArtists.clear()
         runCatching {
-            if (rustDbHandle != 0L) {
-                TfCoreBridge.closeLibrary(rustDbHandle)
-                rustDbHandle = 0L
+            mirrorAccess.write {
+                if (sqliteMirror != 0L) {
+                    TfCoreBridge.closeMirror(sqliteMirror)
+                    sqliteMirror = 0L
+                }
+                if (rustDbHandle != 0L) {
+                    TfCoreBridge.closeLibrary(rustDbHandle)
+                    rustDbHandle = 0L
+                }
+                if (rustDbFile.exists()) rustDbFile.delete()
+                File(rustDbFile.absolutePath + "-wal").takeIf { it.exists() }?.delete()
+                File(rustDbFile.absolutePath + "-shm").takeIf { it.exists() }?.delete()
             }
-            if (rustDbFile.exists()) rustDbFile.delete()
-            File(rustDbFile.absolutePath + "-wal").takeIf { it.exists() }?.delete()
-            File(rustDbFile.absolutePath + "-shm").takeIf { it.exists() }?.delete()
         }
         runCatching { if (mirrorFile.exists()) mirrorFile.delete() }
+        runCatching { if (libraryStateFile.exists()) libraryStateFile.delete() }
     }
 
     override fun toggleDownload(trackId: String) {
@@ -983,6 +1125,8 @@ class NetworkRepository(
         }
         val baseUrl = resolveActiveBaseUrl(cfg)
             ?: return Result.failure(IllegalStateException("服务端地址不可达，已保持本地曲库镜像"))
+        val handle = ensureSqliteMirror()
+        if (handle != 0L) return syncSqlitePages(handle, gen, baseUrl, token)
 
         val qualityKey = activeQualityKey()
         var cursor = 0L
@@ -1107,6 +1251,53 @@ class NetworkRepository(
         )
         saveMirrorToDisk()
 
+        refreshLibrarySideData(gen, baseUrl, token)
+        return Result.success(mergedTracks.size)
+    }
+
+    private suspend fun syncSqlitePages(handle: Long, gen: Long, baseUrl: String, token: String): Result<Int> {
+        var begun = false
+        return try {
+            var next = mirrorResult(handle, """{"op":"begin"}""") as JSONObject
+            begun = true
+            while (true) {
+                if (gen != syncGeneration.get()) return Result.success(0)
+                var response = apiService.syncLibraryRaw(baseUrl, token, next.optLong("since"), 1000,
+                    next.optLong("cursor"), next.optString("catalog_tag"))
+                var failedAttempts = 0
+                while (response.isFailure && gen == syncGeneration.get()) {
+                    failedAttempts++
+                    val retryDelay = (TfCoreBridge.clientPolicy("library_retry") {
+                        put("failed_attempts", failedAttempts)
+                    } as? Number)?.toLong() ?: if (failedAttempts <= 2) 250L * failedAttempts else -1L
+                    if (retryDelay < 0) break
+                    delay(retryDelay)
+                    if (gen != syncGeneration.get()) return Result.success(0)
+                    response = apiService.syncLibraryRaw(baseUrl, token, next.optLong("since"), 1000,
+                        next.optLong("cursor"), next.optString("catalog_tag"))
+                }
+                if (gen != syncGeneration.get()) return Result.success(0)
+                val raw = response.getOrThrow()
+                next = mirrorResult(handle, """{"op":"apply","page":$raw}""") as? JSONObject ?: break
+            }
+            if (gen != syncGeneration.get()) return Result.success(0)
+            val stats = mirrorResult(handle, """{"op":"commit"}""") as JSONObject
+            begun = false
+            if (gen != syncGeneration.get()) return Result.success(0)
+            publishMirror(stats)
+            saveMirrorToDisk()
+            scope.launch { refreshLibrarySideData(gen, baseUrl, token) }
+            Result.success(stats.optInt("track_count"))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        } finally {
+            if (begun) mirrorCall(handle, """{"op":"abort"}""")
+        }
+    }
+
+    private suspend fun refreshLibrarySideData(gen: Long, baseUrl: String, token: String) {
         // 顺带刷新可接力输出设备、在线音源元信息（含 Subsonic 名称/角标）与网易云关注歌单，失败不影响曲库同步结果
         liveClient.ensureRunning()
         apiService.getOutputs(baseUrl, token).onSuccess { targets ->
@@ -1193,7 +1384,6 @@ class NetworkRepository(
             _library.update { cur -> cur.copy(neteaseLinked = true, neteaseAccountPlaylists = parsed) }
         }
 
-        return Result.success(mergedTracks.size)
     }
 
     override suspend fun loginWithPassword(
@@ -1553,14 +1743,16 @@ class NetworkRepository(
         .put("track_no", t.trackNo)
 
     @Synchronized
-    internal fun saveMirrorToDisk() {
-        runCatching {
+    internal fun saveMirrorToDisk(): Boolean {
+        return runCatching {
             if (!filesDir.exists()) filesDir.mkdirs()
+            val sqlite = sqliteMirror != 0L
+            val destination = if (sqlite) libraryStateFile else mirrorFile
             val snap = _library.value
             val root = JSONObject().apply {
                 put("version", mirrorVersion)
                 put("catalog_tag", catalogTag)
-                put("albums", JSONArray().apply {
+                if (!sqlite) put("albums", JSONArray().apply {
                     snap.albums.forEach { a ->
                         put(
                             JSONObject()
@@ -1572,7 +1764,7 @@ class NetworkRepository(
                         )
                     }
                 })
-                put("artists", JSONArray().apply {
+                if (!sqlite) put("artists", JSONArray().apply {
                     snap.artists.forEach { a ->
                         put(
                             JSONObject()
@@ -1623,36 +1815,86 @@ class NetworkRepository(
                     }
                 })
             }
-            val tmp = File(filesDir, "library_mirror.json.tmp")
+            val tmp = File(filesDir, "${destination.name}.tmp")
             // 第一行是除曲目外的全部内容，之后每行一首歌：几万首一次拼成整段 JSON 会撑爆内存
             tmp.bufferedWriter().use { out ->
                 out.write(root.toString())
-                snap.tracks.forEach { t ->
+                if (!sqlite) snap.tracks.forEach { t ->
                     out.write("\n")
                     out.write(trackToMirror(t).toString())
                 }
             }
-            if (!tmp.renameTo(mirrorFile)) {
-                tmp.copyTo(mirrorFile, overwrite = true)
+            if (!tmp.renameTo(destination)) {
+                tmp.copyTo(destination, overwrite = true)
                 tmp.delete()
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 
     @Synchronized
     internal fun loadMirrorFromDisk() {
         runCatching {
-            if (!mirrorFile.exists()) return
-            mirrorFile.bufferedReader().use { readMirror(it) }
+            val handle = ensureSqliteMirror()
+            if (handle == 0L) {
+                if (mirrorFile.exists()) mirrorFile.bufferedReader().use { readMirror(it) }
+                return
+            }
+            var stats = mirrorResult(handle, """{"op":"stats"}""") as JSONObject
+            if (mirrorFile.exists()) {
+                val loaded = mirrorFile.bufferedReader().use { readMirror(it) }
+                if (loaded && _library.value.tracks.isNotEmpty()) stats = importLegacyMirror(handle)
+                publishMirror(stats)
+                if (loaded && saveMirrorToDisk()) mirrorFile.delete()
+            } else {
+                if (libraryStateFile.exists()) libraryStateFile.bufferedReader().use { readMirror(it) }
+                publishMirror(stats)
+            }
         }
     }
 
-    private fun readMirror(lines: java.io.BufferedReader) {
+    private fun importLegacyMirror(handle: Long): JSONObject {
+        val snapshot = _library.value
+        val version = mirrorVersion
+        val tag = catalogTag
+        mirrorResult(handle, """{"op":"begin","force":true}""")
+        try {
+            val size = 500
+            for (offset in snapshot.tracks.indices step size) {
+                val end = (offset + size).coerceAtMost(snapshot.tracks.size)
+                val tracks = JSONArray(snapshot.tracks.subList(offset, end).map { row ->
+                    trackToMirror(row).put("format", row.qualityLabel.substringBefore(' '))
+                        .put("is_instrumental", row.isInstrumental)
+                })
+                val page = JSONObject().put("version", version).put("full_sync", true)
+                    .put("has_more", end < snapshot.tracks.size).put("next_cursor", end)
+                    .put("tracks", tracks)
+                if (offset == 0) {
+                    page.put("catalog_tag", tag)
+                    page.put("albums", JSONArray(snapshot.albums.map { album ->
+                        JSONObject().put("id", album.id).put("name", album.title).put("artist", album.artist)
+                            .put("cover", album.coverUrl ?: "").put("added_ms", album.addedMs)
+                            .put("tracks", album.trackIds.size)
+                    }))
+                    page.put("artists", JSONArray(snapshot.artists.map { artist ->
+                        JSONObject().put("name", artist.name).put("cover", artist.coverUrl ?: "")
+                            .put("tracks", artist.trackCount).put("albums", artist.albumCount)
+                    }))
+                }
+                mirrorResult(handle, """{"op":"apply","page":$page}""")
+            }
+            return mirrorResult(handle, """{"op":"commit"}""") as JSONObject
+        } finally {
+            mirrorCall(handle, """{"op":"abort"}""")
+        }
+    }
+
+    private fun readMirror(lines: java.io.BufferedReader): Boolean {
         val raw = lines.readLine().orEmpty()
-        if (raw.isBlank()) return
+        if (raw.isBlank()) return false
         val root = JSONObject(raw)
-        // 旧格式把曲目写在同一行里，也没有归好的歌手；丢开它，重新同步一次
-        if (!root.has("catalog_tag")) return
+        val oldTracks = root.optJSONArray("tracks")
+        if (!root.has("catalog_tag") && oldTracks == null) return false
         val cacheUsedMb = root.optInt("cache_used_mb", 0)
         val downloadedArr = root.optJSONArray("downloaded_ids") ?: JSONArray()
         val downloadedIds = buildSet {
@@ -1662,8 +1904,14 @@ class NetworkRepository(
             }
         }
         val tracks = buildList {
+            var index = 0
             while (true) {
-                val obj = JSONObject(lines.readLine() ?: break)
+                val obj = if (oldTracks != null) {
+                    if (index >= oldTracks.length()) break
+                    oldTracks.optJSONObject(index++) ?: continue
+                } else {
+                    JSONObject(lines.readLine() ?: break)
+                }
                 val id = obj.optString("id").ifBlank { continue }
                 val title = obj.optString("title", "未命名曲目")
                 val album = obj.optString("album", "未知专辑")
@@ -1797,6 +2045,7 @@ class NetworkRepository(
             }
         }
         _playHistory.value = history
+        return true
     }
 }
 

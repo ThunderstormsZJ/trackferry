@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.trackferry.nativeapp.data.SandboxRepository
 import com.trackferry.nativeapp.design.DesignTokens
@@ -32,6 +33,7 @@ import com.trackferry.nativeapp.ui.LibraryScreen
 import com.trackferry.nativeapp.ui.MoreHomeContent
 import com.trackferry.nativeapp.ui.RootTab
 import com.trackferry.nativeapp.ui.SearchScreen
+import com.trackferry.nativeapp.ui.UpdateDialog
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -75,6 +77,19 @@ class SpecParityTest {
         "padLeft" to 1f,
         "padRight" to 1f,
     )
+
+    @Test
+    fun updateDialogUsesTheSharedPanelRadius() {
+        rule.setContent {
+            TrackFerryTheme(preset = ThemePreset.Night) {
+                UpdateDialog("更新这台设备", {}) {}
+            }
+        }
+        val panel = rule.onNodeWithTag("appUpdate.dialog", useUnmergedTree = true)
+        panel.assertIsDisplayed()
+        val radius = panel.fetchSemanticsNode().config.getOrNull(SpecRadius)
+        assertTrue("更新面板应沿用弹窗圆角", radius == DesignTokens.Layout.nowBarRadiusDp.value)
+    }
 
     @Test
     fun homePageMatchesSpec() {

@@ -14,6 +14,8 @@ object LyricsParser {
 
     fun parse(lrcContent: String, translationLrc: String? = null): List<LyricLine> {
         if (lrcContent.isBlank()) return emptyList()
+        TfCoreBridge.parseLyrics(lrcContent, translationLrc)?.let { return it }
+        if (TfCoreBridge.isNativeAvailable) return emptyList()
 
         val lrcOffsetMs = offsetTagRegex.find(lrcContent)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 

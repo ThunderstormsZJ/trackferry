@@ -82,6 +82,7 @@ import coil.request.ImageRequest
 import com.trackferry.nativeapp.player.PlaybackClock
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -288,7 +289,7 @@ fun TrackFerryRoot(
         popSheet()
     }
 
-    val currentTrack = playback.currentTrack ?: library.tracks.firstOrNull()
+    val currentTrack = playback.currentTrack
     val activeOutput = outputs.firstOrNull { it.id == playback.outputTargetId }
         ?: outputs.firstOrNull()
         ?: com.trackferry.nativeapp.model.OutputTarget(
@@ -398,7 +399,7 @@ fun TrackFerryRoot(
             LocalCoverAuthToken provides serverConfig.deviceToken,
             LocalPlaybackClock provides app.playbackStore.clock,
         ) {
-            Box(modifier = Modifier.fillMaxSize().background(palette.bg)) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 // 仅在弹窗打开时挂接整屏模糊源，平时零第二层离屏录制消耗
                 Box(
                     modifier = Modifier
@@ -409,7 +410,8 @@ fun TrackFerryRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (enableHaze && hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier),
+                        .then(if (enableHaze && hazeState != null) Modifier.hazeSource(state = hazeState) else Modifier)
+                        .background(palette.bg),
                 ) {
                     if (currentTrack != null) {
                         WaterStageBackground(
@@ -524,6 +526,9 @@ fun TrackFerryRoot(
                                         app.playbackStore.toggleTranslation()
                                     },
                                 )
+                                if (activeTab == RootTab.Home && !serverConfig.isSandboxMode) {
+                                    UpdateHomeReminder(app, Modifier.statusBarsPadding().padding(DesignTokens.Layout.gutterDp))
+                                }
                             }
                         }
 
@@ -594,21 +599,21 @@ fun TrackFerryRoot(
                                     initialQuery = pendingSearchQuery,
                                     onConsumeInitialQuery = { pendingSearchQuery = "" },
                                     onOpenArtist = { artist ->
-                                        val matched = library.artists.firstOrNull {
+                                        val matched = if (library.trackCount != null) artist else library.artists.firstOrNull {
                                             it.id == artist.id || it.name.equals(artist.name, ignoreCase = true)
                                         }
                                         if (matched != null) {
-                                            pendingLibraryRoute = LibraryRoute.ArtistDetail(matched.id)
+                                            pendingLibraryRoute = LibraryRoute.ArtistDetail(matched.id, matched)
                                             activeTab = RootTab.Library
                                             true
                                         } else false
                                     },
                                     onOpenAlbum = { album ->
-                                        val matched = library.albums.firstOrNull {
+                                        val matched = if (library.trackCount != null) album else library.albums.firstOrNull {
                                             it.id == album.id || (it.title.equals(album.title, ignoreCase = true) && it.artist.equals(album.artist, ignoreCase = true))
                                         }
                                         if (matched != null) {
-                                            pendingLibraryRoute = LibraryRoute.AlbumDetail(matched.id)
+                                            pendingLibraryRoute = LibraryRoute.AlbumDetail(matched.id, matched)
                                             activeTab = RootTab.Library
                                             true
                                         } else false
@@ -1029,31 +1034,30 @@ fun TrackFerryRoot(
                                     activeOutputName = activeOutput.name,
                                     onReplay = { entry ->
                                         app.haptics.mediumClick()
-                                        val existing = app.repository.getTrack(entry.trackId)
-                                            ?: library.tracks.firstOrNull { it.id == entry.trackId }
-                                        val replayTrack = existing ?: if (entry.onlineKey.isNotBlank() || entry.trackId.startsWith("online:")) {
-                                            val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
-                                            val baseUrl = app.activeBaseUrl()
-                                            val streamUrl = if (baseUrl.isNotBlank()) {
-                                                app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key)
+                                        scope.launch {
+                                            val existing = withContext(Dispatchers.IO) { app.repository.getTrack(entry.trackId) }
+                                            val replayTrack = existing ?: if (entry.onlineKey.isNotBlank() || entry.trackId.startsWith("online:")) {
+                                                val cleanKey = entry.onlineKey.ifBlank { entry.trackId.removePrefix("online:") }
+                                                val baseUrl = app.activeBaseUrl()
+                                                val streamUrl = if (baseUrl.isNotBlank()) {
+                                                    app.apiService.streamUrl(baseUrl, "online:$cleanKey", playback.qualityTier.key)
+                                                } else null
+                                                Track(
+                                                    id = "online:$cleanKey",
+                                                    title = entry.title,
+                                                    artist = entry.artist,
+                                                    artistId = "",
+                                                    album = entry.album,
+                                                    albumId = "",
+                                                    durationMs = 180_000L,
+                                                    coverUrl = entry.coverUrl,
+                                                    artwork = entry.artwork,
+                                                    streamUrl = streamUrl,
+                                                    sourcePlatform = entry.sourceLabel,
+                                                    sourceKey = cleanKey.substringBefore(':', "online"),
+                                                )
                                             } else null
-                                            Track(
-                                                id = "online:$cleanKey",
-                                                title = entry.title,
-                                                artist = entry.artist,
-                                                artistId = "",
-                                                album = entry.album,
-                                                albumId = "",
-                                                durationMs = 180_000L,
-                                                coverUrl = entry.coverUrl,
-                                                artwork = entry.artwork,
-                                                streamUrl = streamUrl,
-                                                sourcePlatform = entry.sourceLabel,
-                                                sourceKey = cleanKey.substringBefore(':', "online"),
-                                            )
-                                        } else null
-                                        if (replayTrack != null) {
-                                            app.playbackController.playTrack(replayTrack)
+                                            if (replayTrack != null) app.playbackController.playTrack(replayTrack)
                                         }
                                         clearSheets()
                                     },

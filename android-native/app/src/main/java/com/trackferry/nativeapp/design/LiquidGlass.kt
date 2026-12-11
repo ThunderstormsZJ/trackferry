@@ -131,6 +131,7 @@ fun LiquidGlassSurface(
         val density = LocalDensity.current
         var boxSize by remember { mutableStateOf(IntSize.Zero) }
         val cornerPx = with(density) { refractionRadius.toPx() }
+        val surfaceColor = fill.copy(alpha = 1f)
         val resolvedTintAlpha = refractionTintAlpha ?: if (p.isDark) 0.14f else 0.20f
         val lensBlur = if (blurRadius > 12.dp) 9.dp else 3.5.dp
         val lensHazeStyle = remember(lensBlur) {
@@ -142,13 +143,14 @@ fun LiquidGlassSurface(
             )
         }
         @Suppress("NewApi")
-        val lensRenderEffect = remember(boxSize, cornerPx, p.isDark, resolvedTintAlpha) {
+        val lensRenderEffect = remember(boxSize, cornerPx, p.isDark, resolvedTintAlpha, surfaceColor) {
             LiquidGlassRefraction.createEffect(
                 widthPx = boxSize.width.toFloat(),
                 heightPx = boxSize.height.toFloat(),
                 cornerRadiusPx = cornerPx,
                 isDark = p.isDark,
                 tintAlpha = resolvedTintAlpha,
+                surfaceColor = surfaceColor,
             )
         }
 
@@ -156,6 +158,7 @@ fun LiquidGlassSurface(
             modifier = modifier
                 .then(shadowModifier)
                 .clip(shape)
+                .background(surfaceColor)
                 .onSizeChanged { boxSize = it },
         ) {
             // 纯背景光学折射层：仅作用于实时采样的背景纹理，绝不影响前景文字与图标清晰度

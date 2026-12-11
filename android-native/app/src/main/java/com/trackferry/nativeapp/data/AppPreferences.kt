@@ -6,11 +6,12 @@ import com.trackferry.nativeapp.design.ThemePreset
 import com.trackferry.nativeapp.model.PerformanceTier
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.ServerConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * 本地持久化配置：主题、服务器双地址与令牌、歌词偏移与译文开关、音质策略、EQ、性能档位。
  */
-class AppPreferences(context: Context) {
+class AppPreferences(private val context: Context) {
     private val prefs = context.getSharedPreferences("trackferry_native_prefs", Context.MODE_PRIVATE)
 
     fun loadThemePreset(): ThemePreset {
@@ -98,6 +99,20 @@ class AppPreferences(context: Context) {
             wifiOnlyLosslessDownload = prefs.getBoolean("wifi_only_dl", true),
             cacheLimitMb = prefs.getInt("cache_limit_mb", 4096),
         )
+    }
+
+    fun migrateLegacyServer(current: ServerConfig): ServerConfig? {
+        if (prefs.getBoolean("legacy_server_imported", false)) return null
+        val canImport = current.lanUrl.isBlank() && current.wanUrl.isBlank() && current.deviceToken.isBlank()
+        val legacy = if (canImport) context.getSharedPreferences("trackferry", Context.MODE_PRIVATE)
+            .getString("server", null)?.trim()?.toHttpUrlOrNull() else null
+        val imported = legacy?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.let { url ->
+            val address = url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
+            if (url.isHttps) current.copy(wanUrl = address) else current.copy(lanUrl = address)
+        }
+        if (imported != null) saveServerConfig(imported)
+        prefs.edit().putBoolean("legacy_server_imported", true).apply()
+        return imported
     }
 
     fun saveServerConfig(config: ServerConfig) {

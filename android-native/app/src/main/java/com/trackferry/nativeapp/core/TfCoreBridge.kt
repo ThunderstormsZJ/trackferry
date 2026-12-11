@@ -1,6 +1,10 @@
 package com.trackferry.nativeapp.core
 
+import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Log
+import com.trackferry.nativeapp.model.LyricLine
+import com.trackferry.nativeapp.model.LyricWord
 
 /**
  * Rust `tf-core` 原生 JNI 桥接边界（1:1 对齐 `native-core/crates/tf-core/src/jni_bridge.rs`）。
@@ -15,7 +19,9 @@ object TfCoreBridge {
 
     init {
         nativeLoaded = try {
-            System.loadLibrary("tf_core")
+            val testLibrary = System.getProperty("trackferry.test.nativeLibrary")
+                ?.takeIf { System.getProperty("java.vm.name") != "Dalvik" }
+            if (testLibrary == null) System.loadLibrary("tf_core") else System.load(testLibrary)
             true
         } catch (_: UnsatisfiedLinkError) {
             false
@@ -23,6 +29,88 @@ object TfCoreBridge {
     }
 
     val isNativeAvailable: Boolean get() = nativeLoaded
+    val hasCompatiblePolicyContract: Boolean
+        get() = (clientPolicy("contract") {} as? Number)?.toInt() == 2
+    internal val isJvmTest: Boolean
+        get() = System.getProperty("java.vm.name") != "Dalvik" &&
+            System.getProperty("trackferry.test.jvm") == "true"
+
+    private inline fun <T> guarded(operation: String, call: () -> T): T? {
+        if (!nativeLoaded) return null
+        return try {
+            call()
+        } catch (error: LinkageError) {
+            Log.e("TfCore", "$operation: ${error.javaClass.simpleName}")
+            null
+        } catch (error: Exception) {
+            Log.e("TfCore", "$operation: ${error.javaClass.simpleName}")
+            null
+        }
+    }
+
+    internal fun verifyRelease(version: String, platform: String, sha256: String, signature: String): Boolean =
+        guarded("verify_release") { nativeVerifyRelease(version, platform, sha256, signature) } == true
+
+    internal fun sha256File(path: String): String? =
+        guarded("sha256_file") { nativeSha256File(path).takeIf(String::isNotEmpty) }
+
+    internal fun queueRule(
+        action: Int, count: Int, current: Int, mode: Int = 0,
+        argument: Int = 0, flags: Int = 0, seed: Long = 0L,
+    ): Int? = guarded("queue_rule") {
+        nativeQueueRule(action, count, current, mode, argument, flags, seed)
+    }
+
+    internal data class QueueChange(val current: Int, val position: Int, val appended: List<Int>)
+
+    internal fun openClientQueue(): Long = guarded("open_client_queue") { nativeClientQueueOpen() } ?: 0
+
+    internal fun closeClientQueue(handle: Long) {
+        if (handle != 0L) guarded("close_client_queue") { nativeClientQueueClose(handle) }
+    }
+
+    internal fun clientQueueCall(handle: Long, op: String, args: JSONObject.() -> Unit): QueueChange? = guarded("client_queue") {
+        val command = JSONObject().put("op", op).apply(args)
+        val response = JSONObject(nativeClientQueueCall(handle, command.toString()))
+        check(response.getBoolean("ok")) { response.optString("error") }
+        val data = response.getJSONObject("data")
+        val appended = data.optJSONArray("appended")
+        QueueChange(data.getInt("current"), data.getInt("position"),
+            appended?.let { List(it.length(), it::getInt) }.orEmpty())
+    }
+
+    internal fun clientPolicy(op: String, args: JSONObject.() -> Unit): Any? = guarded("client_policy") {
+        val command = JSONObject().put("op", op).apply(args)
+        policyResult(command)
+    }
+
+    internal fun policyResult(command: JSONObject): Any? = guarded("client_policy") {
+        val response = JSONObject(nativeClientPolicy(command.toString()))
+        check(response.getBoolean("ok")) { response.optString("error") }
+        response.get("data")
+    }
+
+    internal fun parseLyrics(lrc: String, translation: String?): List<LyricLine>? = guarded("lyrics_parse") {
+        val command = JSONObject().put("lrc", lrc).put("translation", translation).put("bake_offset", true)
+        val response = JSONObject(nativeLyricsParse(command.toString()))
+        check(response.getBoolean("ok")) { response.optString("error") }
+        val data = response.getJSONObject("data")
+        val plain = data.getJSONArray("plain_lines")
+        if (plain.length() > 0) return@guarded List(plain.length()) { LyricLine(-1, -1, plain.getString(it)) }
+        val lines = data.getJSONArray("lines")
+        List(lines.length()) { index ->
+            val line = lines.getJSONObject(index)
+            val words = line.getJSONArray("words")
+            LyricLine(
+                line.getLong("start_ms"), line.getLong("end_ms"), line.getString("text"),
+                if (line.isNull("translation")) null else line.getString("translation"),
+                List(words.length()) { wordIndex ->
+                    val word = words.getJSONObject(wordIndex)
+                    LyricWord(word.getLong("start_ms"), word.getLong("end_ms"), word.getString("text"))
+                },
+            )
+        }
+    }
 
     fun coreVersion(): String = if (nativeLoaded) {
         runCatching { nativeCoreVersion() }.getOrDefault("tf-core-kotlin-fallback")
@@ -59,6 +147,18 @@ object TfCoreBridge {
     fun closeLibrary(handle: Long) {
         if (!nativeLoaded || handle == 0L) return
         runCatching { nativeCloseLibrary(handle) }
+    }
+
+    fun openMirror(path: String): Long =
+        if (nativeLoaded) runCatching { nativeMirrorOpen(path) }.getOrDefault(0L) else 0L
+
+    fun closeMirror(handle: Long) {
+        if (nativeLoaded && handle != 0L) runCatching { nativeMirrorClose(handle) }
+    }
+
+    fun mirrorCall(handle: Long, command: String): JSONObject? {
+        if (!nativeLoaded || handle == 0L) return null
+        return runCatching { JSONObject(nativeMirrorCall(handle, command)) }.getOrNull()
     }
 
     /** 将服务端 `/api/client/v1/library/sync` 原始响应页原子落入 SQLite，并建 FTS5/拼音/简繁索引。 */
@@ -104,6 +204,18 @@ object TfCoreBridge {
 
     @JvmStatic
     private external fun nativeCoreVersion(): String
+    private external fun nativeVerifyRelease(version: String, platform: String, sha256: String, signature: String): Boolean
+    private external fun nativeSha256File(path: String): String
+    private external fun nativeClientQueueOpen(): Long
+    private external fun nativeClientQueueClose(handle: Long)
+    private external fun nativeClientQueueCall(handle: Long, command: String): String
+    private external fun nativeLyricsParse(command: String): String
+    private external fun nativeClientPolicy(command: String): String
+
+    @JvmStatic
+    private external fun nativeQueueRule(
+        action: Int, count: Int, current: Int, mode: Int, argument: Int, flags: Int, seed: Long,
+    ): Int
 
     @JvmStatic
     private external fun nativeNormalizeCacheKey(ref: String, quality: String): String
@@ -119,6 +231,15 @@ object TfCoreBridge {
 
     @JvmStatic
     private external fun nativeCloseLibrary(handle: Long)
+
+    @JvmStatic
+    private external fun nativeMirrorOpen(path: String): Long
+
+    @JvmStatic
+    private external fun nativeMirrorClose(handle: Long)
+
+    @JvmStatic
+    private external fun nativeMirrorCall(handle: Long, command: String): String
 
     @JvmStatic
     private external fun nativeApplySyncPageJson(handle: Long, deltaJson: String, isFirstPage: Boolean): String

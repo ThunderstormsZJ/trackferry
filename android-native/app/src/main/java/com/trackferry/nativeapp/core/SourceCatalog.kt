@@ -77,7 +77,9 @@ object SourceCatalog {
     /** 校验后端下发的标准来源分类标识；遵守不透明 ID 契约，不拆解条目键值。 */
     fun resolveOrigin(origin: String?): String? {
         val k = origin?.trim()?.lowercase().orEmpty()
-        return if (k.isNotEmpty() && k in originLabels) k else null
+        if (k.isEmpty()) return null
+        val known = TfCoreBridge.clientPolicy("origin") { put("origin", k) } as? Boolean ?: (k in originLabels)
+        return k.takeIf { known }
     }
 
     fun brandOf(source: String?, snapshot: SourceCatalogState = _state.value): String? {
@@ -107,13 +109,17 @@ object SourceCatalog {
         origin: String? = null,
         snapshot: SourceCatalogState = _state.value,
     ): String {
+        val key = source?.trim().orEmpty()
+        (TfCoreBridge.clientPolicy("source") {
+            put("source", key)
+            put("origin", origin)
+            put("label", snapshot.entries[key.lowercase()]?.label)
+        } as? String)?.let { return it }
         val up = resolveOrigin(origin)
         if (up != null) {
             originLabels[up]?.let { return it }
         }
-        val k = source?.trim().orEmpty()
-        if (k.isEmpty()) return ""
-        return stopLabel(k, snapshot)
+        return stopLabel(key, snapshot)
     }
 
     /** 说明文案：同时指明来源分类与所经由的服务器。 */

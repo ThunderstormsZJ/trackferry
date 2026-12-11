@@ -2,7 +2,7 @@
   "说明": "原生端写死的颜色与尺寸数量基线，只许减不许增。由 literals.mjs --write 生成。",
   "total": {
     "color": 122,
-    "dim": 759
+    "dim": 754
   },
   "files": {
     "android-native/app/src/main/java/com/trackferry/nativeapp/data/SandboxRepository.kt": {
@@ -59,7 +59,7 @@
     },
     "android-native/app/src/main/java/com/trackferry/nativeapp/ui/MoreSubPages.kt": {
       "color": 22,
-      "dim": 251
+      "dim": 246
     },
     "android-native/app/src/main/java/com/trackferry/nativeapp/ui/SearchScreen.kt": {
       "color": 0,

@@ -2,6 +2,7 @@ package com.trackferry.nativeapp
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -25,6 +26,10 @@ import com.trackferry.nativeapp.design.DesignTokens
 import com.trackferry.nativeapp.design.TrackFerryTheme
 import com.trackferry.nativeapp.ui.ConnectScreen
 import com.trackferry.nativeapp.ui.TrackFerryRoot
+import com.trackferry.nativeapp.ui.AppUpdateSheetHost
+import com.trackferry.nativeapp.ui.RequiredUpdatePage
+import com.trackferry.nativeapp.network.NativeUpdates
+import com.trackferry.nativeapp.core.TfCoreBridge
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -59,6 +64,15 @@ class MainActivity : ComponentActivity() {
         }
 
         val app = application as TrackFerryApp
+        if (!TfCoreBridge.hasCompatiblePolicyContract && !TfCoreBridge.isJvmTest) {
+            setContent {
+                TrackFerryTheme(preset = app.resolveThemePreset(isSystemInDarkTheme())) {
+                    androidx.compose.material3.Text("TrackFerry 核心组件无法加载，请重新安装完整安装包。")
+                }
+            }
+            return
+        }
+        if (intent.action == NativeUpdates.OPEN_ACTION) app.nativeUpdates.open()
         requestNotificationPermissionOnceIfNeeded()
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
@@ -67,11 +81,13 @@ class MainActivity : ComponentActivity() {
                         isForegroundState.value = true
                         app.playbackController.setForeground(true)
                         app.setForeground(true)
+                        app.nativeUpdates.onResume(this)
                     }
                     Lifecycle.Event.ON_PAUSE -> {
                         isForegroundState.value = false
                         app.playbackController.setForeground(false)
                         app.setForeground(false)
+                        app.nativeUpdates.onPause()
                     }
                     else -> Unit
                 }
@@ -89,7 +105,11 @@ class MainActivity : ComponentActivity() {
             }
 
             val config by app.serverConfig.collectAsState()
-            if (config.isSandboxMode || config.deviceToken.isNotBlank()) {
+            val forceUpdate by app.nativeUpdates.required.collectAsState()
+            val updateSheetRequest by app.nativeUpdates.sheetRequest.collectAsState()
+            if (forceUpdate && config.deviceToken.isNotBlank()) {
+                TrackFerryTheme(preset = app.resolveThemePreset(isSystemInDarkTheme())) { RequiredUpdatePage(app) }
+            } else if (config.isSandboxMode || config.deviceToken.isNotBlank()) {
                 TrackFerryRoot(
                     app = app,
                     isForeground = isForegroundState.value,
@@ -100,7 +120,17 @@ class MainActivity : ComponentActivity() {
                     ConnectScreen(app)
                 }
             }
+            if (config.deviceToken.isNotBlank()) {
+                TrackFerryTheme(preset = app.resolveThemePreset(isSystemInDarkTheme())) {
+                    AppUpdateSheetHost(app, updateSheetRequest, forceUpdate)
+                }
+            }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == NativeUpdates.OPEN_ACTION) (application as TrackFerryApp).nativeUpdates.open()
     }
 
     /** Android 13+ 首次启动礼貌申请通知权限，确保后台播放通知栏与锁屏播控控件正常显示。 */

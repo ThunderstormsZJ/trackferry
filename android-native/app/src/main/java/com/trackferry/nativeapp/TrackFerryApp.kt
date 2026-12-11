@@ -65,6 +65,8 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         private set
     lateinit var networkRepository: NetworkRepository
         private set
+    internal lateinit var nativeUpdates: com.trackferry.nativeapp.network.NativeUpdates
+        private set
     lateinit var switchingRepository: SwitchingRepository
         private set
     lateinit var repository: TrackFerryRepository
@@ -157,7 +159,10 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         _lightPreset.value = preferences.loadLightPreset()
         _darkPreset.value = preferences.loadDarkPreset()
         _performanceTier.value = preferences.loadPerformanceTier(DeviceTierDetector.detect(this))
-        _serverConfig.value = preferences.loadServerConfig()
+        val savedConfig = preferences.loadServerConfig()
+        val migrated = preferences.migrateLegacyServer(savedConfig)
+        _serverConfig.value = migrated ?: savedConfig
+        if (migrated != null) _signInNotice.value = "已经换成新版 App，请重新登录一次"
         _routeStatus.value = idleRoute(_serverConfig.value)
 
         sandboxRepository = SandboxRepository()
@@ -172,6 +177,8 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
             isOnWifiProvider = { isOnWifi() },
             audioCacheManagerProvider = { if (::audioCacheManager.isInitialized) audioCacheManager else null },
         )
+        nativeUpdates = com.trackferry.nativeapp.network.NativeUpdates(this, CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate))
+        networkRepository.liveClient.onUpdate = nativeUpdates::receiveStatus
         switchingRepository = SwitchingRepository(
             sandbox = sandboxRepository,
             network = networkRepository,
@@ -410,6 +417,7 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         if (config.deviceToken.isNotBlank() && prev.deviceToken != config.deviceToken) _signInNotice.value = null
 
         if (accountChanged) networkRepository.clearLocalMirrorAndCaches()
+        if (accountChanged) nativeUpdates.resetConnection()
         refreshCurrentMe()
         if (prev.serverId.isNotBlank() && config.serverId.isNotBlank() && prev.serverId != config.serverId) {
             audioCacheManager.clearAll()
@@ -432,6 +440,10 @@ class TrackFerryApp : Application(), ImageLoaderFactory {
         // 探测途中换了服务端或退出了登录，这次的结果作废
         if (now.serverId != before.serverId || now.lanUrl != before.lanUrl || now.wanUrl != before.wanUrl || now.isSandboxMode != before.isSandboxMode) return
         _routeStatus.value = status
+        if (status.kind == RouteKind.Lan || status.kind == RouteKind.Wan) {
+            nativeUpdates.checkProtocol(status.minClientProtocol)
+            nativeUpdates.refresh()
+        }
         // 链路没变就不动音质，否则每次回到前台都会打断正在放的歌；离线时更没有必要降档
         if (status.kind != previousKind && status.kind != RouteKind.Offline) playbackStore.setQualityTier(quality)
     }

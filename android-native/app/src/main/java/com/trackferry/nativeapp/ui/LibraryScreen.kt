@@ -104,8 +104,8 @@ import kotlin.math.roundToInt
 
 sealed interface LibraryRoute {
     data object Root : LibraryRoute
-    data class AlbumDetail(val albumId: String) : LibraryRoute
-    data class ArtistDetail(val artistId: String) : LibraryRoute
+    data class AlbumDetail(val albumId: String, val result: Album? = null) : LibraryRoute
+    data class ArtistDetail(val artistId: String, val result: Artist? = null) : LibraryRoute
     data class PlaylistDetail(val playlistId: String) : LibraryRoute
     data class NeteasePlaylistDetail(val playlistId: String) : LibraryRoute
     data object Favorites : LibraryRoute
@@ -133,6 +133,8 @@ fun LibraryScreen(
     val actions = LocalTrackFerryActions.current
     var route by remember { mutableStateOf<LibraryRoute>(LibraryRoute.Root) }
     val tracksById = remember(library.tracks) { library.tracks.associateBy { it.id } }
+    val application = LocalContext.current.applicationContext as? TrackFerryApp
+    val mirrorRepository = application?.networkRepository?.takeIf { library.trackCount != null }
 
     LaunchedEffect(pendingRoute) {
         if (pendingRoute != null) {
@@ -181,6 +183,7 @@ fun LibraryScreen(
             when (r) {
             LibraryRoute.Root -> LibraryHomeContent(
                 library = library,
+                mirrorRepository = mirrorRepository,
                 currentTrackId = currentTrackId,
                 activeOutput = activeOutput,
                 onOpenOutputSheet = onOpenOutputSheet,
@@ -200,12 +203,16 @@ fun LibraryScreen(
             )
 
             is LibraryRoute.AlbumDetail -> {
-                val album = remember(library.albums, r.albumId) {
-                    library.albums.firstOrNull { it.id == r.albumId }
+                val album = remember(library.albums, library.catalogRevision, r.albumId) {
+                    library.albums.firstOrNull { it.id == r.albumId } ?: mirrorRepository?.findAlbum(r.albumId) ?: r.result
                 }
                 if (album != null) {
-                    val tracks = remember(album, tracksById) {
-                        album.trackIds.mapNotNull { id -> tracksById[id] }
+                    val tracks = remember(album, tracksById, library.catalogRevision) {
+                        val indexed = mirrorRepository?.tracksForAlbum(album.id)?.ifEmpty {
+                            mirrorRepository.tracksForAlbum(album.title).orEmpty()
+                        }
+                        indexed?.takeIf { it.isNotEmpty() }
+                            ?: album.trackIds.mapNotNull { id -> tracksById[id] ?: mirrorRepository?.getTrack(id) }
                     }
                     AlbumDetailScreen(
                         album = album,
@@ -225,21 +232,23 @@ fun LibraryScreen(
             }
 
             is LibraryRoute.ArtistDetail -> {
-                val artist = remember(library.artists, r.artistId) {
-                    library.artists.firstOrNull { it.id == r.artistId }
+                val artist = remember(library.artists, library.catalogRevision, r.artistId) {
+                    library.artists.firstOrNull { it.id == r.artistId } ?: mirrorRepository?.findArtist(r.artistId)
+                        ?: r.result?.let { searchResult -> mirrorRepository?.findArtistByName(searchResult.name) ?: searchResult }
                 }
                 if (artist != null) {
                     val artCtx = LocalContext.current
                     val artApp = artCtx.applicationContext as? TrackFerryApp
-                    val tracks = remember(artist, library.tracks) {
+                    val tracks = remember(artist, library.tracks, library.catalogRevision) {
                         if (artApp != null && !artApp.serverConfig.value.isSandboxMode) {
                             artApp.networkRepository.tracksForArtist(artist.name, artist.id)
                         } else {
                             NetworkRepository.filterTracksForArtist(library.tracks, artist.name, artist.id)
                         }
                     }
-                    val artistAlbums = remember(artist, library.albums) {
-                        NetworkRepository.filterAlbumsForArtist(library.albums, artist.name, artist.id)
+                    val artistAlbums = remember(artist, library.albums, tracks, library.catalogRevision) {
+                        if (mirrorRepository != null) tracks.map { it.albumId }.distinct().mapNotNull(mirrorRepository::findAlbum)
+                        else NetworkRepository.filterAlbumsForArtist(library.albums, artist.name, artist.id)
                     }
                     ArtistDetailScreen(
                         artist = artist,
@@ -264,16 +273,20 @@ fun LibraryScreen(
                     library.playlists.firstOrNull { it.id == r.playlistId }
                 }
                 if (pl != null) {
-                    val plCtx = LocalContext.current
-                    val plApp = plCtx.applicationContext as? TrackFerryApp
-                    val cachedTracks = plApp?.networkRepository?.getCachedPlaylistTracks(pl.guid.ifBlank { pl.id }).orEmpty()
-                    val tracks = remember(pl, cachedTracks, tracksById) {
-                        if (cachedTracks.isNotEmpty()) {
-                            cachedTracks
-                        } else {
-                            pl.trackIds.mapNotNull { id -> tracksById[id] }
+                    val cachedTracks = application?.networkRepository?.getCachedPlaylistTracks(pl.guid.ifBlank { pl.id }).orEmpty()
+                    var localTracks by remember(pl.id, pl.trackIds, tracksById, mirrorRepository) {
+                        mutableStateOf<List<Track>?>(when {
+                            pl.trackIds.isEmpty() -> emptyList()
+                            mirrorRepository == null -> pl.trackIds.mapNotNull(tracksById::get)
+                            else -> null
+                        })
+                    }
+                    LaunchedEffect(pl.id, pl.trackIds, cachedTracks.isEmpty(), mirrorRepository, library.catalogRevision) {
+                        if (cachedTracks.isEmpty() && mirrorRepository != null && pl.trackIds.isNotEmpty()) {
+                            localTracks = mirrorRepository.tracksForPlaylist(pl.trackIds)
                         }
                     }
+                    val tracks = cachedTracks.takeIf { it.isNotEmpty() } ?: localTracks
                     PlaylistDetailScreen(
                         playlist = pl,
                         tracks = tracks,
@@ -312,7 +325,9 @@ fun LibraryScreen(
             }
 
             LibraryRoute.Favorites -> {
-                val favs = remember(library.tracks) { library.tracks.filter { it.isFavorite } }
+                val favs = remember(library.tracks, library.catalogRevision) {
+                    mirrorRepository?.favoriteTracks() ?: library.tracks.filter { it.isFavorite }
+                }
                 FavoritesDetailScreen(
                     tracks = favs,
                     fallbackArtwork = library.tracks.firstOrNull()?.artwork
@@ -328,8 +343,6 @@ fun LibraryScreen(
             }
 
             LibraryRoute.PlaylistsCatalog -> {
-                val ctx = LocalContext.current
-                val app = ctx.applicationContext as? TrackFerryApp
                 val scope = rememberCoroutineScope()
                 PlaylistsCatalogScreenV2(
                     library = library,
@@ -338,27 +351,9 @@ fun LibraryScreen(
                     onBack = { route = LibraryRoute.Root },
                     onOpenPlaylist = { route = LibraryRoute.PlaylistDetail(it) },
                     onPlayPlaylist = { pl ->
-                        val guid = pl.guid.ifBlank { pl.id }
-                        val cached = app?.networkRepository?.getCachedPlaylistTracks(guid).orEmpty().filterNot { it.sourceKey == "missing" }
-                        val localTracks = if (cached.isNotEmpty()) cached else pl.trackIds.mapNotNull { id -> tracksById[id] }
-                        if (localTracks.isNotEmpty()) {
-                            onPlayQueue(localTracks, 0)
-                        } else if (AdminApiHelper.isLive(app) && app != null) {
-                            scope.launch {
-                                val encId = URLEncoder.encode(guid, "UTF-8").replace("+", "%20")
-                                AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").onSuccess { root ->
-                                    val entries = ClientApiService.parsePlaylistEntriesJson(
-                                        body = root.toString(),
-                                        baseUrl = app.activeBaseUrl(),
-                                        qualityKey = app.playbackStore.state.value.qualityTier.key,
-                                    )
-                                    val playable = entries.map { it.first }.filterNot { it.sourceKey == "missing" }
-                                    if (playable.isNotEmpty()) {
-                                        app.networkRepository.cachePlaylistTracks(guid, entries.map { it.first }, root.optInt("total", entries.size))
-                                        onPlayQueue(playable, 0)
-                                    }
-                                }
-                            }
+                        scope.launch {
+                            loadPlayablePlaylist(application, mirrorRepository, tracksById, pl)
+                                .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
                         }
                     },
                     onOpenNeteasePlaylist = { route = LibraryRoute.NeteasePlaylistDetail(it) },
@@ -385,6 +380,9 @@ fun LibraryScreen(
                 onBack = { route = LibraryRoute.Root },
                 onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
                 onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
+                repository = mirrorRepository,
+                catalogRevision = library.catalogRevision,
+                total = library.albumCount,
             )
 
             LibraryRoute.ArtistsCatalog -> LibraryCatalogScreen(
@@ -399,6 +397,9 @@ fun LibraryScreen(
                 onBack = { route = LibraryRoute.Root },
                 onOpenAlbum = { route = LibraryRoute.AlbumDetail(it) },
                 onOpenArtist = { route = LibraryRoute.ArtistDetail(it) },
+                repository = mirrorRepository,
+                catalogRevision = library.catalogRevision,
+                total = library.artistCount,
             )
 
             LibraryRoute.Missing -> MissingTracksScreen(
@@ -410,9 +411,35 @@ fun LibraryScreen(
     }
 }
 
+private suspend fun loadPlayablePlaylist(
+    app: TrackFerryApp?,
+    mirrorRepository: NetworkRepository?,
+    tracksById: Map<String, Track>,
+    playlist: Playlist,
+): List<Track> {
+    val guid = playlist.guid.ifBlank { playlist.id }
+    val cached = app?.networkRepository?.getCachedPlaylistTracks(guid).orEmpty().filterNot { it.sourceKey == "missing" }
+    if (cached.isNotEmpty()) return cached
+    val local = mirrorRepository?.tracksForPlaylist(playlist.trackIds) ?: playlist.trackIds.mapNotNull { id ->
+        tracksById[id] ?: app?.repository?.getTrack(id)
+    }
+    if (local.isNotEmpty() || app == null || !AdminApiHelper.isLive(app)) return local
+    val encId = URLEncoder.encode(guid, "UTF-8").replace("+", "%20")
+    val root = AdminApiHelper.requestJson(app, "GET", "/api/library/playlists/$encId").getOrNull() ?: return emptyList()
+    val tracks = ClientApiService.parsePlaylistEntriesJson(
+        body = root.toString(),
+        baseUrl = app.activeBaseUrl(),
+        qualityKey = app.playbackStore.state.value.qualityTier.key,
+    ).map { it.first }
+    val playable = tracks.filterNot { it.sourceKey == "missing" }
+    if (playable.isNotEmpty()) app.networkRepository.cachePlaylistTracks(guid, tracks, root.optInt("total", tracks.size))
+    return playable
+}
+
 @Composable
 private fun LibraryHomeContent(
     library: LibrarySnapshot,
+    mirrorRepository: NetworkRepository?,
     currentTrackId: String?,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
@@ -443,16 +470,27 @@ private fun LibraryHomeContent(
         missingCount = loaded.size
     }
     val bottomClearance = DesignTokens.Layout.dockHeightDp + DesignTokens.Layout.nowBarHeightDp + DesignTokens.Layout.sheetHandleWidthDp
-    val favorites = remember(library.tracks) { library.tracks.filter { it.isFavorite } }
-    var drawSeed by remember { mutableStateOf(0) }
-    val wallAlbums = remember(library.albums, drawSeed) {
-        if (drawSeed == 0 || library.albums.size <= 1) library.albums
-        else library.albums.indices.map { i -> library.albums[(i + drawSeed) % library.albums.size] }
+    val favorites = remember(library.tracks, library.catalogRevision) {
+        if (library.trackCount != null) app?.networkRepository?.favoriteTracks(12).orEmpty()
+        else library.tracks.filter { it.isFavorite }
     }
-    val pickTracks = remember(library.tracks, drawSeed) {
-        if (library.tracks.isEmpty()) emptyList()
-        else library.tracks.indices.map { i -> library.tracks[(i + drawSeed * 3) % library.tracks.size] }.take(12)
+    var drawRequest by remember { mutableStateOf(0) }
+    var shelf by remember(mirrorRepository) { mutableStateOf<NetworkRepository.LibraryShelf?>(null) }
+    var lastDrawRequest by remember(mirrorRepository) { mutableStateOf(0) }
+    LaunchedEffect(mirrorRepository, library.catalogRevision, drawRequest) {
+        if (mirrorRepository != null) {
+            val previous = shelf.takeIf { drawRequest != lastDrawRequest }
+            mirrorRepository.randomLibraryShelf(previous)?.let { shelf = it }
+            lastDrawRequest = drawRequest
+        }
     }
+    val wallAlbums = shelf?.albums ?: remember(library.albums, drawRequest) {
+        if (drawRequest == 0 || mirrorRepository != null) library.albums else library.albums.shuffled()
+    }
+    val pickTracks = shelf?.tracks ?: remember(library.tracks, drawRequest) {
+        (if (drawRequest == 0 || mirrorRepository != null) library.tracks else library.tracks.shuffled()).take(12)
+    }
+    val tracksById = remember(library.tracks) { library.tracks.associateBy(Track::id) }
 
     LazyColumn(
         flingBehavior = fling,
@@ -535,7 +573,7 @@ private fun LibraryHomeContent(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "${library.tracks.size} 首歌",
+                        text = "${library.trackCount ?: library.tracks.size} 首歌",
                         color = palette.inkBright,
                         style = titleStyle,
                     )
@@ -547,8 +585,8 @@ private fun LibraryHomeContent(
                 ) {
                     val subText = if (library.tracks.isNotEmpty()) {
                         buildString {
-                            if (library.albums.isNotEmpty()) append("${library.albums.size} 张专辑，")
-                            append(if (library.isSyncing && library.artists.isEmpty()) "正在同步，歌手和专辑稍后出现" else "${library.artists.size} 位歌手")
+                            if (library.albums.isNotEmpty()) append("${library.albumCount ?: library.albums.size} 张专辑，")
+                            append(if (library.isSyncing && library.artists.isEmpty()) "正在同步，歌手和专辑稍后出现" else "${library.artistCount ?: library.artists.size} 位歌手")
                         }
                     } else {
                         "0 位歌手"
@@ -617,7 +655,7 @@ private fun LibraryHomeContent(
                                 .clip(CircleShape)
                                 .background(palette.ink.copy(alpha = 0.10f))
                                 .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
-                                .clickable { drawSeed += 1 }
+                                .clickable { drawRequest += 1 }
                                 .padding(horizontal = DesignTokens.Layout.gutterDp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
@@ -797,8 +835,6 @@ private fun LibraryHomeContent(
                     ShelfMoreLink(text = "看全部", onClick = onOpenPlaylistsCatalog)
                 }
                 Spacer(Modifier.height(DesignTokens.Layout.gutterDp + DesignTokens.Layout.dockBottomMarginDp))
-                val homeCtx = LocalContext.current
-                val homeApp = homeCtx.applicationContext as? TrackFerryApp
                 val homeScope = rememberCoroutineScope()
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = DesignTokens.Layout.gutterDp),
@@ -810,27 +846,9 @@ private fun LibraryHomeContent(
                             markSpec = idx == 0,
                             onOpen = { onOpenPlaylist(pl.id) },
                             onPlay = {
-                                val guid = pl.guid.ifBlank { pl.id }
-                                val cached = homeApp?.networkRepository?.getCachedPlaylistTracks(guid).orEmpty().filterNot { it.sourceKey == "missing" }
-                                val tracks = if (cached.isNotEmpty()) cached else pl.trackIds.mapNotNull { id -> library.tracks.firstOrNull { it.id == id } }
-                                if (tracks.isNotEmpty()) {
-                                    onPlayQueue(tracks, 0)
-                                } else if (AdminApiHelper.isLive(homeApp) && homeApp != null) {
-                                    homeScope.launch {
-                                        val encId = URLEncoder.encode(guid, "UTF-8").replace("+", "%20")
-                                        AdminApiHelper.requestJson(homeApp, "GET", "/api/library/playlists/$encId").onSuccess { root ->
-                                            val entries = ClientApiService.parsePlaylistEntriesJson(
-                                                body = root.toString(),
-                                                baseUrl = homeApp.activeBaseUrl(),
-                                                qualityKey = homeApp.playbackStore.state.value.qualityTier.key,
-                                            )
-                                            val playable = entries.map { it.first }.filterNot { it.sourceKey == "missing" }
-                                            if (playable.isNotEmpty()) {
-                                                homeApp.networkRepository.cachePlaylistTracks(guid, entries.map { it.first }, root.optInt("total", entries.size))
-                                                onPlayQueue(playable, 0)
-                                            }
-                                        }
-                                    }
+                                homeScope.launch {
+                                    loadPlayablePlaylist(app, mirrorRepository, tracksById, pl)
+                                        .takeIf { it.isNotEmpty() }?.let { onPlayQueue(it, 0) }
                                 }
                             },
                         )
@@ -872,7 +890,7 @@ private fun LibraryHomeContent(
                                         .clip(CircleShape)
                                         .background(palette.ink.copy(alpha = 0.10f))
                                         .border(DesignTokens.Glass.borderWidth * 0.65f, palette.ink.copy(alpha = 0.16f), CircleShape)
-                                        .clickable { drawSeed += 1 }
+                                        .clickable { drawRequest += 1 }
                                         .padding(horizontal = DesignTokens.Layout.gutterDp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),

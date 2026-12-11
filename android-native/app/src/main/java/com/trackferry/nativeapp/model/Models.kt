@@ -2,6 +2,8 @@ package com.trackferry.nativeapp.model
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.trackferry.nativeapp.core.TfCoreBridge
+import org.json.JSONArray
 
 enum class PlayMode(val label: String) {
     Sequential("顺序播放"),
@@ -189,8 +191,16 @@ data class ClientMeInfo(
     val manageLists: String = "all",
 ) {
     val isAdmin: Boolean get() = role.equals("admin", ignoreCase = true)
-    val canManageAnyAlarm: Boolean get() = allAlarmDevices || alarmDevices.isNotEmpty()
-    fun canManageSpeakerAlarm(deviceId: String): Boolean = allAlarmDevices || alarmDevices.contains(deviceId)
+    val canManageAnyAlarm: Boolean get() = alarmAccess(null)
+    fun canManageSpeakerAlarm(deviceId: String): Boolean = alarmAccess(deviceId)
+
+    private fun alarmAccess(deviceId: String?): Boolean =
+        TfCoreBridge.clientPolicy("alarm") {
+            put("all", allAlarmDevices)
+            put("devices", JSONArray(alarmDevices))
+            put("device", deviceId)
+        } as? Boolean ?: (!TfCoreBridge.isNativeAvailable &&
+            (allAlarmDevices || if (deviceId == null) alarmDevices.isNotEmpty() else deviceId in alarmDevices))
 }
 
 @Immutable
@@ -335,6 +345,7 @@ data class RouteStatus(
     val latencyMs: Int = 0,
     val serverId: String = "",
     val bannerMessage: String? = null,
+    val minClientProtocol: Int = 1,
 )
 
 @Immutable
@@ -406,4 +417,8 @@ data class LibrarySnapshot(
     val isSyncing: Boolean = false,
     /** 上次同步失败的原因，成功后清空。 */
     val syncError: String? = null,
+    val trackCount: Int? = null,
+    val albumCount: Int? = null,
+    val artistCount: Int? = null,
+    val catalogRevision: Long = 0,
 )

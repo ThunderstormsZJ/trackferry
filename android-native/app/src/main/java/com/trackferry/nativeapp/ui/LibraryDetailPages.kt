@@ -63,9 +63,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.trackferry.nativeapp.TrackFerryApp
+import com.trackferry.nativeapp.data.NetworkRepository
 import com.trackferry.nativeapp.network.AdminApiHelper
 import com.trackferry.nativeapp.network.ClientApiService
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URLEncoder
 import com.trackferry.nativeapp.core.PinyinSearch
@@ -1333,6 +1336,9 @@ internal fun LibraryCatalogScreen(
     onBack: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
+    repository: NetworkRepository? = null,
+    catalogRevision: Long = 0,
+    total: Int? = null,
 ) {
     val palette = LocalPalette.current
     var albumSort by remember { mutableStateOf(CatalogSort.Added) }
@@ -1340,6 +1346,41 @@ internal fun LibraryCatalogScreen(
     var sortSheetOpen by remember { mutableStateOf(false) }
 
     val activeSort = if (isArtists) artistSort else albumSort
+    val order = when (activeSort) {
+        CatalogSort.Added -> "default"
+        CatalogSort.Tracks -> "count"
+        CatalogSort.Name -> "name"
+    }
+    var pagedAlbums by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<List<Album>?>(null) }
+    var pagedArtists by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<List<Artist>?>(null) }
+    var next by remember(repository, isArtists, activeSort, catalogRevision) { mutableStateOf<JSONObject?>(null) }
+
+    suspend fun readPage(after: JSONObject?) {
+        val source = repository ?: return
+        if (isArtists) {
+            val result = withContext(Dispatchers.IO) {
+                source.artistPage(after, order = order)?.let { first ->
+                    if (first.reset) source.artistPage(null, order = order)?.let { it to true }
+                    else first to false
+                }
+            } ?: return
+            val (page, reset) = result
+            pagedArtists = if (after == null || reset) page.rows else (pagedArtists.orEmpty() + page.rows).distinctBy { it.id }
+            next = page.next
+        } else {
+            val result = withContext(Dispatchers.IO) {
+                source.albumPage(after, order = order)?.let { first ->
+                    if (first.reset) source.albumPage(null, order = order)?.let { it to true }
+                    else first to false
+                }
+            } ?: return
+            val (page, reset) = result
+            pagedAlbums = if (after == null || reset) page.rows else (pagedAlbums.orEmpty() + page.rows).distinctBy { it.id }
+            next = page.next
+        }
+    }
+
+    LaunchedEffect(repository, isArtists, activeSort, catalogRevision) { readPage(null) }
     val sortLabel: (CatalogSort) -> String = { s ->
         when (s) {
             CatalogSort.Added -> "最近收录"
@@ -1347,14 +1388,14 @@ internal fun LibraryCatalogScreen(
             CatalogSort.Name -> "名称顺序"
         }
     }
-    val sortedAlbums = remember(albums, albumSort) {
+    val sortedAlbums = pagedAlbums ?: remember(albums, albumSort) {
         when (albumSort) {
             CatalogSort.Added -> albums.sortedByDescending { if (it.addedMs > 0L) it.addedMs else it.year.toLong() }
-            CatalogSort.Tracks -> albums.sortedByDescending { it.trackIds.size }
+            CatalogSort.Tracks -> albums.sortedByDescending { maxOf(it.songCount, it.trackIds.size) }
             CatalogSort.Name -> albums.sortedBy { it.title }
         }
     }
-    val sortedArtists = remember(artists, artistSort) {
+    val sortedArtists = pagedArtists ?: remember(artists, artistSort) {
         when (artistSort) {
             CatalogSort.Tracks, CatalogSort.Added -> artists.sortedByDescending { it.trackCount }
             CatalogSort.Name -> artists.sortedBy { it.name }
@@ -1401,7 +1442,7 @@ internal fun LibraryCatalogScreen(
                         fontWeight = FontWeight(520),
                     )
                     Text(
-                        text = if (isArtists) "${sortedArtists.size} 位歌手" else "${sortedAlbums.size} 张专辑",
+                        text = if (isArtists) "${total ?: sortedArtists.size} 位歌手" else "${total ?: sortedAlbums.size} 张专辑",
                         color = palette.ink2,
                         fontSize = DesignTokens.TypeSize.caption,
                         modifier = Modifier.padding(bottom = DesignTokens.Layout.sheetHandleHeightDp),
@@ -1579,6 +1620,11 @@ internal fun LibraryCatalogScreen(
                     }
                 }
             }
+            next?.let { cursor ->
+                item(key = "catalog_next_page") {
+                    LaunchedEffect(cursor) { readPage(cursor) }
+                }
+            }
         }
 
         if (sortSheetOpen) {
@@ -1641,7 +1687,7 @@ internal fun LibraryCatalogScreen(
 @Composable
 internal fun PlaylistDetailScreen(
     playlist: Playlist,
-    tracks: List<Track>,
+    tracks: List<Track>?,
     currentTrackId: String?,
     activeOutput: OutputTarget,
     onOpenOutputSheet: () -> Unit,
@@ -1702,7 +1748,8 @@ internal fun PlaylistDetailScreen(
         }
     }
 
-    val effectiveTracks = remoteTracks ?: tracks
+    val loadingTracks = remoteTracks == null && tracks == null
+    val effectiveTracks = (remoteTracks ?: tracks).orEmpty()
     val sortedTracks = remember(effectiveTracks, sortByTitle) {
         if (!sortByTitle) effectiveTracks else effectiveTracks.sortedBy { it.title }
     }
@@ -1785,11 +1832,13 @@ internal fun PlaylistDetailScreen(
                             lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
                             fontWeight = FontWeight(520),
                         )
-                        Text(
-                            text = "${effectiveTracks.size} 首",
-                            color = palette.ink2,
-                            fontSize = DesignTokens.TypeSize.body,
-                        )
+                        if (!loadingTracks) {
+                            Text(
+                                text = "${effectiveTracks.size} 首",
+                                color = palette.ink2,
+                                fontSize = DesignTokens.TypeSize.body,
+                            )
+                        }
                         if (playableSorted.isNotEmpty()) {
                             PwaButton(
                                 text = if (hasResume) "继续播放" else "播放歌单",
@@ -1908,7 +1957,11 @@ internal fun PlaylistDetailScreen(
                 }
             }
 
-            if (effectiveTracks.isEmpty()) {
+            if (loadingTracks) {
+                item(key = "pl_loading") {
+                    LoadingState(title = "正在读取歌单…")
+                }
+            } else if (effectiveTracks.isEmpty()) {
                 item(key = "pl_empty") {
                     Text(
                         text = "这个歌单还是空的。",

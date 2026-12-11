@@ -94,6 +94,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.zIndex
@@ -133,6 +134,10 @@ data class FundingGoalData(
     val at: Double,
     val title: String,
     val detail: String = "",
+    /** 改过目标时原定的金额，界面上划掉显示；0 表示没改过。 */
+    val was: Double = 0.0,
+    /** 为什么改。 */
+    val why: String = "",
 )
 
 data class FundingPartnerData(
@@ -169,9 +174,11 @@ fun builtinFundingData(): FundingViewData = FundingViewData(
             detail = "原生播放、通知栏和锁屏控制、后台不掉线；Windows 桌面端同步开工",
         ),
         FundingGoalData(
-            at = 1000.0,
+            at = 3000.0,
             title = "iOS + Mac 原生端",
             detail = "原生播放、锁屏与灵动岛；Mac 桌面端同步开工",
+            was = 1000.0,
+            why = "原定 ¥1,000 是做安卓前拍脑袋定的。真做起来：苹果年费、测试真机、四端一起维护，咖啡和头发都在超支。只好厚着脸皮改一改，见谅～",
         ),
     ),
 )
@@ -212,6 +219,8 @@ suspend fun fetchFundingData(app: TrackFerryApp): FundingViewData {
                                     at = g.optDouble("at", 0.0),
                                     title = title,
                                     detail = g.optString("detail", ""),
+                                    was = g.optDouble("was", 0.0).takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+                                    why = g.optString("why", ""),
                                 ),
                             )
                         }
@@ -404,14 +413,14 @@ fun FundingAndCrewSection(
 
             // .fund-head
             Text(
-                text = "功能基本齐了，\n接下来把它渡进手机里。",
+                text = "安卓和 Windows 已经上船，\n下一站：iOS 与 Mac。",
                 color = palette.inkBright,
                 fontSize = DesignTokens.TypeSize.displayLarge,
                 lineHeight = DesignTokens.TypeSize.displayLargeLineHeight,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "现在的安卓是网页套壳，iOS 靠 PWA，能用，但都差一口气。原生端工作量很大，按赞赏开工：攒到哪一档，就开哪一端。",
+                text = "第一档攒满了，谢谢每一位同路人。安卓和 Windows 原生端已经做出来，正在公测；iOS 和 Mac 接着按赞赏开工，攒到就开。",
                 color = palette.ink2,
                 fontSize = DesignTokens.TypeSize.body,
                 lineHeight = DesignTokens.TypeSize.bodyLarge,
@@ -576,6 +585,29 @@ fun FundingAndCrewSection(
                                     color = palette.ink3,
                                     fontSize = DesignTokens.TypeSize.caption,
                                     lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                                )
+                            }
+                            if (g.was > 0.0) {
+                                // 改过的目标：划掉的原金额打头，后面一句为什么（funding.css .fund-moved）
+                                Text(
+                                    text = buildAnnotatedString {
+                                        withStyle(
+                                            SpanStyle(
+                                                color = palette.ink2,
+                                                fontWeight = FontWeight.Bold,
+                                                textDecoration = TextDecoration.LineThrough,
+                                            ),
+                                        ) { append(formatYuan(g.was)) }
+                                        if (g.why.isNotBlank()) { append("  "); append(g.why) }
+                                    },
+                                    color = palette.ink3,
+                                    fontSize = DesignTokens.TypeSize.caption,
+                                    lineHeight = DesignTokens.TypeSize.bodyMediumLineHeight,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(DesignTokens.Layout.playerCoverRadiusDp))
+                                        .background(palette.ink.copy(alpha = 0.04f))
+                                        .padding(DesignTokens.Layout.playerCoverRadiusDp),
                                 )
                             }
                             Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp / 2))
@@ -1147,7 +1179,13 @@ private fun FundingRiverStage(
                         ),
                 )
                 Text(
-                    text = formatYuan(g.at),
+                    text = buildAnnotatedString {
+                        if (g.was > 0.0) {
+                            withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = palette.ink3)) { append(formatYuan(g.was)) }
+                            append(" ")
+                        }
+                        append(formatYuan(g.at))
+                    },
                     color = if (reached) palette.stone else palette.ink2,
                     fontSize = DesignTokens.TypeSize.caption,
                     fontWeight = FontWeight.SemiBold,

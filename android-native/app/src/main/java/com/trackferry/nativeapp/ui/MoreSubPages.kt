@@ -3872,11 +3872,8 @@ fun SettingsSubPage(
     var neteaseLinked by remember { mutableStateOf(false) }
     var neteaseUser by remember { mutableStateOf("") }
     var updateProxySaved by remember { mutableStateOf("") }
-    var updateCanInstall by remember { mutableStateOf(false) }
     var updatePackaged by remember { mutableStateOf(false) }
-    var updateLatestTag by remember { mutableStateOf("") }
     var updateEarly by remember { mutableStateOf(false) }
-    var installingUpdate by remember { mutableStateOf(false) }
     var editingHookId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteHookId by remember { mutableStateOf<String?>(null) }
     var hookPreviewText by remember { mutableStateOf<String?>(null) }
@@ -4167,8 +4164,6 @@ fun SettingsSubPage(
     var pwMsg by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     // ── 分组 6：关于 状态（对齐 Account.tsx About）──
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateStatusText by remember { mutableStateOf("") }
     var serverVersionText by remember { mutableStateOf(BuildConfig.VERSION_NAME) }
 
     fun parseLogRow(row: JSONObject, fallbackSeq: Int): LogRowItem {
@@ -4701,15 +4696,8 @@ fun SettingsSubPage(
         AdminApiHelper.requestJson(app, "GET", "/api/update").onSuccess { obj ->
             obj.optString("current").takeIf { it.isNotBlank() }?.let { serverVersionText = it }
             obj.optString("proxy").takeIf { it.isNotBlank() }?.let { updateProxySaved = it; updateProxyDraft = it }
-            updateCanInstall = obj.optBoolean("installable", obj.optBoolean("can_install", false))
             updatePackaged = obj.optBoolean("packaged", false)
             updateEarly = obj.optBoolean("early", false)
-            val newer = obj.optBoolean("newer", false)
-            val latest = obj.optString("latest")
-            updateLatestTag = if (newer && latest.isNotBlank()) latest else ""
-            if (newer && latest.isNotBlank()) {
-                updateStatusText = "发现新版本 $latest"
-            }
         }
         AdminApiHelper.requestJson(app, "GET", "/api/sources/subsonic").onSuccess { obj ->
             obj.optInt("max", 8).takeIf { it > 0 }?.let { subsonicMax = it }
@@ -8901,77 +8889,11 @@ fun SettingsSubPage(
                             Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
                             Text("小爱点歌，曲库优先", color = palette.ink2, fontSize = DesignTokens.TypeSize.caption)
                             Spacer(Modifier.height(DesignTokens.Layout.dockCapsulePaddingDp))
-                            Text(
-                                text = "版本 $serverVersionText${if (updateStatusText.isNotBlank()) " · $updateStatusText" else ""}",
-                                color = palette.ink3,
-                                fontSize = DesignTokens.TypeSize.micro,
-                            )
                         }
                     }
                     Spacer(Modifier.height(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(21.dp))
-                            .background(palette.elevated2)
-                            .border(0.6.dp, palette.lineSoft, RoundedCornerShape(21.dp))
-                            .clickable(enabled = !checkingUpdate) {
-                                checkingUpdate = true
-                                scope.launch {
-                                    if (AdminApiHelper.isLive(app)) {
-                                        AdminApiHelper.requestJson(app, "POST", "/api/update")
-                                            .onSuccess { obj ->
-                                                val avail = obj.optBoolean("newer", false)
-                                                val latest = obj.optString("latest")
-                                                val err = obj.optString("error")
-                                                updateCanInstall = obj.optBoolean("installable", obj.optBoolean("can_install", updateCanInstall))
-                                                updatePackaged = obj.optBoolean("packaged", updatePackaged)
-                                                updateLatestTag = if (avail && latest.isNotBlank()) latest else ""
-                                                updateStatusText = when {
-                                                    err.isNotBlank() -> "检查失败：$err"
-                                                    avail && latest.isNotBlank() -> "发现新版本 $latest"
-                                                    else -> "已是最新"
-                                                }
-                                            }
-                                            .onFailure { err ->
-                                                updateStatusText = err.message ?: "检查更新失败"
-                                            }
-                                    } else {
-                                        delay(450L)
-                                        updateStatusText = "已是最新"
-                                    }
-                                    checkingUpdate = false
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (checkingUpdate) "正在检查" else "检查更新",
-                            color = palette.inkBright,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    if (updateCanInstall && updateLatestTag.isNotBlank()) {
-                        Spacer(Modifier.height(DesignTokens.Layout.trackCoverRadiusDp))
-                        SubActionPill(
-                            label = if (installingUpdate) "正在在线安装 $updateLatestTag…" else "立即更新到 $updateLatestTag",
-                            accent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            if (!installingUpdate && AdminApiHelper.isLive(app)) {
-                                installingUpdate = true
-                                scope.launch {
-                                    AdminApiHelper.requestJson(app, "POST", "/api/update/install")
-                                        .onSuccess { updateStatusText = "已触发在线安装 $updateLatestTag，服务端稍后自动重启" }
-                                        .onFailure { err -> updateStatusText = err.message ?: "在线安装失败" }
-                                    installingUpdate = false
-                                }
-                            }
-                        }
-                    }
-                    if (updatePackaged) {
+                    if (app != null) VersionUpdatesCard(app, canSettings, serverVersionText, onOpenLogs = { logsSheetOpen = true })
+                    if (canSettings && updatePackaged) {
                         Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
                         SubToggleRow(
                             title = "抢先更新",
@@ -8987,8 +8909,8 @@ fun SettingsSubPage(
                                     scope.launch {
                                         AdminApiHelper.requestJson(app, "PUT", "/api/update/early", JSONObject().put("on", on))
                                             .onSuccess { res ->
-                                                updateCanInstall = res.optBoolean("installable", updateCanInstall)
                                                 updateEarly = res.optBoolean("early", on)
+                                                app?.nativeUpdates?.refresh()
                                             }
                                             .onFailure { updateEarly = !on }
                                     }
@@ -8997,7 +8919,7 @@ fun SettingsSubPage(
                         )
                     }
                     Spacer(Modifier.height(DesignTokens.Layout.dockBottomMarginDp))
-                    if (!updateProxyOpen) {
+                    if (canSettings && !updateProxyOpen) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -9023,7 +8945,7 @@ fun SettingsSubPage(
                                     .padding(vertical = DesignTokens.Layout.dockCapsulePaddingDp / 2),
                             )
                         }
-                    } else {
+                    } else if (canSettings) {
                         SubAddressField(
                             label = "更新代理（http、https 或 socks5）",
                             value = updateProxyDraft,
@@ -9140,9 +9062,12 @@ fun SettingsSubPage(
                                 .padding(top = DesignTokens.Layout.trackCoverRadiusDp),
                             verticalArrangement = Arrangement.spacedBy(DesignTokens.Layout.trackCoverRadiusDp),
                         ) {
+                            // beta：原生客户端还在公测，名字后面标 BETA
+                            data class AppDl(val title: String, val note: String, val files: List<Pair<String, String>>, val beta: Boolean = false)
                             listOf(
-                                Triple("安卓手机", "锁屏后台照样播", listOf("APK" to "trackferry-app-$ver-arm64.apk")),
-                                Triple(
+                                AppDl("安卓手机", "原生版，锁屏后台照样播；公测中，可能有不稳定的地方", listOf("APK" to "trackferry-android-$ver.apk"), beta = true),
+                                AppDl("Windows", "原生桌面端，公测中；首次安装若被拦，点「更多信息」→「仍要运行」", listOf("安装包" to "trackferry-windows-$ver-x64-setup.exe"), beta = true),
+                                AppDl(
                                     "电视盒子",
                                     "大屏看曲库",
                                     listOf(
@@ -9150,7 +9075,7 @@ fun SettingsSubPage(
                                         "32 位" to "trackferry-tv-$ver-android-armeabi-v7a.apk",
                                     ),
                                 ),
-                                Triple(
+                                AppDl(
                                     "飞牛 NAS",
                                     "应用中心直接装",
                                     listOf(
@@ -9158,7 +9083,7 @@ fun SettingsSubPage(
                                         "ARM" to "trackferry-$ver-fnos-arm.fpk",
                                     ),
                                 ),
-                            ).forEach { (appTitle, appNote, files) ->
+                            ).forEach { (appTitle, appNote, files, beta) ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -9168,8 +9093,11 @@ fun SettingsSubPage(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(appTitle, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
-                                        Text(appNote, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.spaceSmDp)) {
+                                            Text(appTitle, color = palette.inkBright, fontSize = DesignTokens.TypeSize.body, fontWeight = FontWeight.Medium)
+                                            if (beta) BetaTag()
+                                        }
+                                        Text(appNote, color = palette.ink3, fontSize = DesignTokens.TypeSize.micro, lineHeight = DesignTokens.TypeSize.microLineHeight)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.Layout.sheetHandleHeightDp)) {
                                         files.forEach { (label, file) ->
@@ -9189,7 +9117,7 @@ fun SettingsSubPage(
                                 }
                             }
                             Text(
-                                text = "电视盒子拿不准就装 32 位，老盒子也能跑；文件都在 GitHub Releases。",
+                                text = "安卓和 Windows 原生端还在公测（Beta），不保证稳定，升级前建议先备份服务端数据目录。电视盒子拿不准就装 32 位，老盒子也能跑；文件都在 GitHub Releases。",
                                 color = palette.ink3,
                                 fontSize = DesignTokens.TypeSize.micro,
                                 lineHeight = DesignTokens.TypeSize.captionLineHeight,
@@ -10926,7 +10854,7 @@ private fun normalizeAddress(raw: String): String? {
 }
 
 @Composable
-private fun SubAddressField(label: String, value: String, onValueChange: (String) -> Unit) {
+internal fun SubAddressField(label: String, value: String, onValueChange: (String) -> Unit) {
     val palette = LocalPalette.current
     Column {
         Text(label, color = palette.ink2, fontSize = DesignTokens.TypeSize.micro)

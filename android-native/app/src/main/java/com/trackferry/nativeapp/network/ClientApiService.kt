@@ -3,6 +3,7 @@ package com.trackferry.nativeapp.network
 import androidx.compose.ui.graphics.Color
 import com.trackferry.nativeapp.BuildConfig
 import com.trackferry.nativeapp.core.SourceCatalog
+import com.trackferry.nativeapp.core.TfCoreBridge
 import com.trackferry.nativeapp.model.Album
 import com.trackferry.nativeapp.model.Artist
 import com.trackferry.nativeapp.model.ArtworkPalette
@@ -465,14 +466,19 @@ class ClientApiService(
         cursor: Long = 0L,
         qualityKey: String = "original",
         catalogTag: String = "",
-    ): Result<LibrarySyncPayload> = withContext(Dispatchers.IO) {
+    ): Result<LibrarySyncPayload> = syncLibraryRaw(baseUrl, token, since, limit, cursor, catalogTag)
+        .mapCatching { body -> parseLibrarySyncJson(body, baseUrl, token, qualityKey) }
+
+    internal suspend fun syncLibraryRaw(
+        baseUrl: String, token: String, since: Long, limit: Int, cursor: Long, catalogTag: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${baseUrl.trimEnd('/')}/api/client/v1/library/sync?since=$since&limit=$limit&cursor=$cursor&catalog=${encodeQuery(catalogTag)}"
             val req = authorizedBuilder(url, token).get().build()
             baseClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error(extractErrorMessage(body, "同步曲库失败：HTTP ${resp.code}"))
-                parseLibrarySyncJson(body, baseUrl, token, qualityKey)
+                body
             }
         }
     }
@@ -1060,6 +1066,7 @@ class ClientApiService(
                 version = json.optString("version").orEmpty(),
                 protocolVersion = json.optString("protocol_version", "1").orEmpty(),
                 latencyMs = latencyMs,
+                minClientProtocol = json.optInt("min_client_protocol", 1),
             )
         }
 
@@ -1604,7 +1611,7 @@ class ClientApiService(
             )
         }
 
-        private fun parseTrackObject(
+        internal fun parseTrackObject(
             obj: JSONObject,
             baseUrl: String,
             @Suppress("UNUSED_PARAMETER") token: String,
@@ -1629,9 +1636,9 @@ class ClientApiService(
             val durationMs = obj.optLong("duration_ms", 0L).let {
                 if (it > 0L) it else obj.optLong("duration", 0L) * 1000L
             }.coerceAtLeast(0L)
-            val rawFormat = obj.optString("format").trim().uppercase()
+            val rawFormat = obj.optString("format").ifBlank { obj.optString("codec") }.trim().uppercase()
             val sampleRate = obj.optInt("sample_rate", 0)
-            val bits = obj.optInt("bits", 0)
+            val bits = obj.optInt("bits", obj.optInt("bit_depth", 0))
             val qualityLabel = when {
                 rawFormat.isNotBlank() && bits > 0 && sampleRate > 0 -> buildQualityLabel(rawFormat, bits, sampleRate)
                 rawFormat.isNotBlank() -> rawFormat
@@ -1645,7 +1652,7 @@ class ClientApiService(
             )
             val origin = obj.optString("origin").trim()
             val sourceLabel = sourceDisplayName(sourceKey, origin)
-            val resolvedCover = resolveCoverUrl(baseUrl, obj.optString("cover"))
+            val resolvedCover = resolveCoverUrl(baseUrl, obj.optString("cover").ifBlank { obj.optString("cover_url") })
             val cleanBase = baseUrl.trimEnd('/')
             val streamRef = when {
                 hasExplicitOnlineKey -> if (onlineRef.startsWith("online:")) onlineRef else "online:$onlineRef"
@@ -1672,20 +1679,43 @@ class ClientApiService(
                 bitDepth = bits,
                 coverUrl = resolvedCover,
                 artwork = paletteForSeed("$id-$album-$title"),
-                isFavorite = obj.optBoolean("favorite", false),
+                isFavorite = obj.optBoolean("favorite", obj.optBoolean("is_favorite", false)),
                 isOfflineCached = false,
-                isInstrumental = false,
+                isInstrumental = obj.optBoolean("is_instrumental", false),
                 streamUrl = resolvedStream,
                 sourcePlatform = sourceLabel,
                 sourceKey = sourceKey,
                 chordProfile = abs(id.hashCode()) % 8,
                 addedMs = obj.optLong("added_ms", 0L),
-                trackNo = obj.optInt("track_no", 0),
-                discNo = obj.optInt("disc_no", 0),
+                trackNo = obj.optInt("track_no", obj.optInt("track_number", 0)),
+                discNo = obj.optInt("disc_no", obj.optInt("disc_number", 0)),
                 origin = origin,
                 restricted = obj.optBoolean("restricted", false),
                 dead = obj.optString("dead"),
                 note = obj.optString("note"),
+            )
+        }
+
+        internal fun parseMirrorAlbum(obj: JSONObject, baseUrl: String): Album {
+            val artist = obj.optString("artist")
+            val id = obj.optString("id")
+            val title = obj.optString("title")
+            return Album(
+                id = id, title = title, artist = artist,
+                artistId = "art-${abs(artist.hashCode())}", year = obj.optInt("year"),
+                trackIds = emptyList(), artwork = paletteForSeed(id + title),
+                coverUrl = resolveCoverUrl(baseUrl, obj.optString("cover_url")),
+                addedMs = obj.optLong("added_ms"),
+                songCount = obj.optInt("track_count"),
+            )
+        }
+
+        internal fun parseMirrorArtist(obj: JSONObject, baseUrl: String): Artist {
+            val name = obj.optString("name")
+            return Artist(
+                id = "art-${abs(name.hashCode())}", name = name, bio = obj.optString("bio", ""),
+                trackCount = obj.optInt("track_count"), albumCount = obj.optInt("album_count"),
+                artwork = paletteForSeed(name), coverUrl = resolveCoverUrl(baseUrl, obj.optString("avatar_url")),
             )
         }
 
@@ -1697,7 +1727,9 @@ class ClientApiService(
             val count = obj.optInt("trackCount", obj.optInt("count", obj.optInt("tracks", 0)))
             val isLocal = if (obj.has("local")) obj.optBoolean("local", true) else from.isBlank() || from == "local"
             val readOnly = obj.optBoolean("read_only", false)
-            val canManage = obj.optBoolean("can_manage", true)
+            val canManage = TfCoreBridge.clientPolicy("playlist") {
+                put("can_manage", obj.opt("can_manage") as? Boolean)
+            } as? Boolean ?: (!TfCoreBridge.isNativeAvailable && obj.optBoolean("can_manage", true))
             val managersLabel = managersLabelOf(obj)
             val coverUrl = resolveCoverUrl(baseUrl, obj.optString("coverId").ifBlank { obj.optString("cover") })
             val trackIdsArr = obj.optJSONArray("track_ids")

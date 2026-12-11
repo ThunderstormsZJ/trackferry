@@ -1,5 +1,6 @@
 package com.trackferry.nativeapp.player
 
+import com.trackferry.nativeapp.core.TfCoreBridge
 import androidx.compose.runtime.Immutable
 import com.trackferry.nativeapp.model.PlayMode
 import com.trackferry.nativeapp.model.PlaybackSnapshot
@@ -9,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 /**
@@ -47,6 +50,8 @@ class PlaybackStore(
     initialLyricOffsetMs: Long = 0L,
     initialShowTranslation: Boolean = true,
 ) {
+    private val queueLock = Any()
+    private var queueHandle = TfCoreBridge.openClientQueue()
     private val _state = MutableStateFlow(
         PlaybackSnapshot(
             queue = initialQueue,
@@ -59,6 +64,25 @@ class PlaybackStore(
         )
     )
     val state: StateFlow<PlaybackSnapshot> = _state.asStateFlow()
+
+    init {
+        resetNativeQueue(initialQueue, 0)
+    }
+
+    private fun queueCommand(op: String, args: JSONObject.() -> Unit = {}): TfCoreBridge.QueueChange? =
+        if (queueHandle == 0L) null else TfCoreBridge.clientQueueCall(queueHandle, op, args)
+
+    private fun resetNativeQueue(tracks: List<Track>, index: Int): Int =
+        queueCommand("reset") {
+            put("ids", JSONArray(tracks.map(Track::id)))
+            put("index", index)
+            put("seed", kotlin.random.Random.nextLong())
+        }?.current ?: index
+
+    internal fun closeQueue() = synchronized(queueLock) {
+        TfCoreBridge.closeClientQueue(queueHandle)
+        queueHandle = 0
+    }
 
     private val _spectrum = MutableStateFlow(FloatArray(32) { 0.08f })
     val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
@@ -90,9 +114,9 @@ class PlaybackStore(
         )
     }
 
-    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true) {
-        if (tracks.isEmpty()) return
-        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+    fun setQueue(tracks: List<Track>, startIndex: Int = 0, autoPlay: Boolean = true) = synchronized(queueLock) {
+        if (tracks.isEmpty()) return@synchronized
+        val safeIdx = resetNativeQueue(tracks, startIndex.coerceAtLeast(0)).coerceAtMost(tracks.lastIndex)
         _state.update { s ->
             s.copy(
                 queue = tracks,
@@ -109,7 +133,8 @@ class PlaybackStore(
     }
 
     /** 换服务端或退出登录：队列里的歌已经不属于当前曲库，连同进度一起清空。 */
-    fun clearQueue() {
+    fun clearQueue() = synchronized(queueLock) {
+        resetNativeQueue(emptyList(), -1)
         _state.update { s ->
             s.copy(
                 queue = emptyList(),
@@ -127,29 +152,33 @@ class PlaybackStore(
         syncClockAnchor(0L, 0L, false)
     }
 
-    fun selectTrackAt(index: Int, autoPlay: Boolean = true) {
+    fun selectTrackAt(index: Int, autoPlay: Boolean = true) = synchronized(queueLock) {
+        val selected = queueCommand("select") { put("index", index) }?.position
+            ?: index.takeIf { it in _state.value.queue.indices } ?: -1
+        if (selected < 0) return@synchronized
         _state.update { s ->
-            if (index !in s.queue.indices) return@update s
             s.copy(
-                currentIndex = index,
+                currentIndex = selected,
                 isPlaying = autoPlay,
                 positionMs = 0L,
-                durationMs = s.queue[index].durationMs,
+                durationMs = s.queue[selected].durationMs,
                 pendingSeekTargetMs = null,
                 isScrubbing = false,
                 errorMessage = null,
             )
         }
-        _state.value.currentTrack?.let { syncClockAnchor(0L, it.durationMs, autoPlay) }
+        syncClockAnchor(0L, _state.value.queue[selected].durationMs, autoPlay)
     }
 
     /** 1:1 对齐 here.ts:385-391：把服务端下发的续接歌曲追加到当前队列后面，不动当前播放曲目。 */
-    fun appendDriftTracks(more: List<Track>, listName: String) {
-        if (more.isEmpty()) return
+    fun appendDriftTracks(more: List<Track>, listName: String) = synchronized(queueLock) {
+        if (more.isEmpty() || _state.value.currentTrack == null) return@synchronized
+        val change = queueCommand("append_unique") { put("additions", JSONArray(more.map(Track::id))) }
         _state.update { s ->
-            val cur = s.currentTrack ?: return@update s
-            val seen = s.queue.map { it.id }.toHashSet()
-            val fresh = more.filter { seen.add(it.id) }
+            val fresh = if (change != null) change.appended.map(more::get) else {
+                val seen = s.queue.map(Track::id).toHashSet()
+                more.filter { seen.add(it.id) }
+            }
             if (fresh.isEmpty()) return@update s
             s.copy(
                 queue = s.queue + fresh,
@@ -158,50 +187,55 @@ class PlaybackStore(
         }
     }
 
-    fun playOrAddTrack(track: Track) {
+    fun playOrAddTrack(track: Track) = synchronized(queueLock) {
+        val change = queueCommand("play_or_append") { put("id", track.id) }
         _state.update { s ->
-            val existingIdx = s.queue.indexOfFirst { it.id == track.id }
-            if (existingIdx >= 0) {
-                val updatedQueue = s.queue.toMutableList().apply { set(existingIdx, track) }
-                s.copy(
-                    queue = updatedQueue,
-                    currentIndex = existingIdx,
-                    isPlaying = true,
-                    positionMs = 0L,
-                    durationMs = track.durationMs,
-                    pendingSeekTargetMs = null,
-                    errorMessage = null,
-                )
-            } else {
-                val nextQueue = s.queue + track
-                s.copy(
-                    queue = nextQueue,
-                    currentIndex = nextQueue.lastIndex,
-                    isPlaying = true,
-                    positionMs = 0L,
-                    durationMs = track.durationMs,
-                    pendingSeekTargetMs = null,
-                    errorMessage = null,
-                )
+            val selected = change?.current ?: s.queue.indexOfFirst { it.id == track.id }.takeIf { it >= 0 } ?: s.queue.size
+            val updatedQueue = s.queue.toMutableList().apply {
+                if (selected == size) add(track) else set(selected, track)
             }
+            s.copy(
+                queue = updatedQueue,
+                currentIndex = selected,
+                isPlaying = true,
+                positionMs = 0L,
+                durationMs = track.durationMs,
+                pendingSeekTargetMs = null,
+                errorMessage = null,
+            )
         }
-        _state.value.currentTrack?.let { syncClockAnchor(0L, it.durationMs, true) }
+        syncClockAnchor(0L, track.durationMs, true)
     }
 
-    fun enqueueNext(track: Track) {
+    fun enqueueNext(track: Track) = synchronized(queueLock) {
+        val change = queueCommand("insert") {
+            put("id", track.id)
+            put("next", true)
+            put("unique", true)
+        }
         _state.update { s ->
-            if (s.queue.any { it.id == track.id }) return@update s
-            val insertAt = (s.currentIndex + 1).coerceIn(0, s.queue.size)
+            val insertAt = if (change != null) {
+                if (change.position < 0) return@update s
+                change.position
+            } else {
+                if (s.queue.any { it.id == track.id }) return@update s
+                (s.currentIndex + 1).coerceIn(0, s.queue.size)
+            }
             val mutable = s.queue.toMutableList().apply { add(insertAt, track) }
             s.copy(queue = mutable)
         }
     }
 
-    fun removeFromQueue(index: Int) {
+    fun removeFromQueue(index: Int) = synchronized(queueLock) {
+        val change = queueCommand("remove") {
+            put("index", index)
+            put("keep_one", true)
+        }
         _state.update { s ->
+            if (change != null && change.position < 0) return@update s
             if (index !in s.queue.indices || s.queue.size <= 1) return@update s
             val mutable = s.queue.toMutableList().apply { removeAt(index) }
-            val nextIdx = when {
+            val nextIdx = change?.current ?: when {
                 index < s.currentIndex -> s.currentIndex - 1
                 index == s.currentIndex -> s.currentIndex.coerceAtMost(mutable.lastIndex)
                 else -> s.currentIndex
@@ -214,13 +248,18 @@ class PlaybackStore(
         }
     }
 
-    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) = synchronized(queueLock) {
+        val change = queueCommand("move") {
+            put("from", fromIndex)
+            put("to", toIndex)
+        }
         _state.update { s ->
+            if (change != null && change.position < 0) return@update s
             if (fromIndex !in s.queue.indices || toIndex !in s.queue.indices || fromIndex == toIndex) return@update s
             val mutable = s.queue.toMutableList()
             val item = mutable.removeAt(fromIndex)
             mutable.add(toIndex, item)
-            val nextCurrent = when {
+            val nextCurrent = change?.current ?: when {
                 s.currentIndex == fromIndex -> toIndex
                 fromIndex < s.currentIndex && toIndex >= s.currentIndex -> s.currentIndex - 1
                 fromIndex > s.currentIndex && toIndex <= s.currentIndex -> s.currentIndex + 1
@@ -349,7 +388,9 @@ class PlaybackStore(
     fun cyclePlayMode(): PlayMode {
         var next = PlayMode.Sequential
         _state.update { s ->
-            next = when (s.playMode) {
+            next = TfCoreBridge.queueRule(5, 0, 0, s.playMode.coreValue, flags = 1)?.let { value ->
+                PlayMode.entries.first { it.coreValue == value }
+            } ?: when (s.playMode) {
                 PlayMode.Sequential -> PlayMode.Loop
                 PlayMode.Loop -> PlayMode.RepeatOne
                 PlayMode.RepeatOne -> PlayMode.Shuffle
@@ -365,10 +406,16 @@ class PlaybackStore(
      * - `autoAdvance = true`（自然播完）时，`Sequential` 播到队尾返回 -1 表示停止；
      * - `autoAdvance = false`（用户主动点下一首）时，`Sequential` 循环回队首。
      */
-    fun computeNextIndex(autoAdvance: Boolean = false): Int {
+    fun computeNextIndex(autoAdvance: Boolean = false): Int = synchronized(queueLock) {
         val s = _state.value
-        if (s.queue.isEmpty()) return 0
-        return when (s.playMode) {
+        if (s.queue.isEmpty()) return@synchronized 0
+        val policy = if (autoAdvance) 4 else 7
+        queueCommand("navigate") {
+            put("previous", false)
+            put("mode", s.playMode.coreValue)
+            put("flags", policy)
+        }?.let { return@synchronized it.position }
+        when (s.playMode) {
             PlayMode.RepeatOne -> s.currentIndex
             PlayMode.Shuffle -> {
                 if (s.queue.size == 1) 0
@@ -385,10 +432,14 @@ class PlaybackStore(
         }
     }
 
-    fun computePrevIndex(): Int {
+    fun computePrevIndex(): Int = synchronized(queueLock) {
         val s = _state.value
-        if (s.queue.isEmpty()) return 0
-        return if (s.currentIndex > 0) s.currentIndex - 1 else s.queue.lastIndex
+        if (s.queue.isEmpty()) return@synchronized 0
+        queueCommand("navigate") {
+            put("previous", true)
+            put("mode", s.playMode.coreValue)
+            put("flags", 0)
+        }?.position ?: if (s.currentIndex > 0) s.currentIndex - 1 else s.queue.lastIndex
     }
 
     fun setQualityTier(tier: QualityTier) {
@@ -419,7 +470,12 @@ class PlaybackStore(
         _state.update { it.copy(errorMessage = message) }
     }
 
-    fun replaceCurrentTrack(track: Track) {
+    fun replaceCurrentTrack(track: Track) = synchronized(queueLock) {
+        val current = _state.value.currentIndex
+        queueCommand("refresh_id") {
+            put("index", current)
+            put("id", track.id)
+        }
         _state.update { s ->
             if (s.currentIndex !in s.queue.indices) return@update s
             val updated = s.queue.toMutableList().apply { set(s.currentIndex, track) }
@@ -435,7 +491,7 @@ class PlaybackStore(
         _state.update { it.copy(showCommentBubbles = !it.showCommentBubbles) }
     }
 
-    fun syncTrackMetadata(updatedTracks: List<Track>) {
+    fun syncTrackMetadata(updatedTracks: List<Track>) = synchronized(queueLock) {
         val byId = updatedTracks.associateBy { it.id }
         _state.update { s ->
             s.copy(queue = s.queue.map { q -> byId[q.id] ?: q })
@@ -445,4 +501,12 @@ class PlaybackStore(
     fun updateSpectrum(frame: FloatArray) {
         _spectrum.value = frame
     }
+
+    private val PlayMode.coreValue: Int
+        get() = when (this) {
+            PlayMode.Sequential -> 0
+            PlayMode.Shuffle -> 1
+            PlayMode.RepeatOne -> 2
+            PlayMode.Loop -> 3
+        }
 }

@@ -161,20 +161,37 @@ fun SearchScreen(
     val isLive = AdminApiHelper.rememberIsLive(app)
     val trimmed = query.trim()
 
-    // 1. 曲库搜索：正式模式走服务端 /api/library/search（含 near 容错与全库覆盖），沙盒走 PinyinSearch
     val localSearchState by produceState(
         initialValue = Triple(emptyList<Track>(), emptyList<Artist>(), emptyList<Album>()),
         key1 = trimmed,
         key2 = isLive,
-        key3 = library.tracks,
+        key3 = library.catalogRevision to library.tracks,
     ) {
         if (trimmed.isEmpty()) {
             localSearchNear = false
             value = Triple(emptyList(), emptyList(), emptyList())
             return@produceState
         }
-        delay(140L)
+        localSearchNear = false
+        val indexed = withContext(Dispatchers.Default) {
+            val tracks = if (app != null && (isLive || library.trackCount != null)) {
+                app.networkRepository.searchLocalTracks(trimmed, limit = 200)
+            } else {
+                PinyinSearch.searchTracks(library.tracks, trimmed)
+            }
+            val artists = library.artists.filter {
+                it.name.contains(trimmed, ignoreCase = true) || PinyinSearch.matches(it.name, trimmed)
+            }
+            val albums = library.albums.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.artist.contains(trimmed, ignoreCase = true) ||
+                    PinyinSearch.matches(it.title, trimmed)
+            }
+            Triple(tracks, artists, albums)
+        }
+        value = indexed
         if (isLive && app != null) {
+            delay(140L)
             val baseUrl = app.activeBaseUrl()
             val qualityKey = app.playbackStore.state.value.qualityTier.key
             val qEnc = URLEncoder.encode(trimmed, "UTF-8")
@@ -238,26 +255,12 @@ fun SearchScreen(
                         }
                     }
                 }
-                value = Triple(tracks, artists, albums)
-                return@produceState
+                value = Triple(
+                    (indexed.first + tracks).distinctBy(Track::id).take(200),
+                    artists.ifEmpty { indexed.second },
+                    albums.ifEmpty { indexed.third },
+                )
             }
-        }
-        localSearchNear = false
-        value = withContext(Dispatchers.Default) {
-            val lTracks = if (isLive && app != null) {
-                app.networkRepository.searchLocalTracks(trimmed, limit = 200)
-            } else {
-                PinyinSearch.searchTracks(library.tracks, trimmed)
-            }
-            val lArtists = library.artists.filter {
-                it.name.contains(trimmed, ignoreCase = true) || PinyinSearch.matches(it.name, trimmed)
-            }
-            val lAlbums = library.albums.filter {
-                it.title.contains(trimmed, ignoreCase = true) ||
-                    it.artist.contains(trimmed, ignoreCase = true) ||
-                    PinyinSearch.matches(it.title, trimmed)
-            }
-            Triple(lTracks, lArtists, lAlbums)
         }
     }
 
@@ -1266,15 +1269,19 @@ fun SearchScreen(
                                     },
                                     onPlay = {
                                         recordHistory(trimmed)
-                                        val songs = if (scopeTab == 0) {
-                                            library.tracks.filter { com.trackferry.nativeapp.data.NetworkRepository.trackMatchesArtist(it, artist.name, artist.id) }
-                                        } else {
-                                            onlineTracks.filter { com.trackferry.nativeapp.data.NetworkRepository.trackMatchesArtist(it, artist.name, artist.id) }
-                                        }
-                                        if (songs.isNotEmpty()) {
-                                            app?.haptics?.mediumClick()
-                                            if (app != null) app.playbackController.playQueue(songs, 0)
-                                            else onPlayTrack(songs.first())
+                                        val fromOnline = scopeTab == 1
+                                        searchScope.launch {
+                                            val songs = if (!fromOnline && app != null && !app.switchingRepository.isSandboxMode()) {
+                                                withContext(Dispatchers.IO) { app.networkRepository.tracksForArtist(artist.name, artist.id) }
+                                            } else {
+                                                val candidates = if (fromOnline) onlineTracks else library.tracks
+                                                com.trackferry.nativeapp.data.NetworkRepository.filterTracksForArtist(candidates, artist.name, artist.id)
+                                            }
+                                            if (songs.isNotEmpty()) {
+                                                app?.haptics?.mediumClick()
+                                                if (app != null) app.playbackController.playQueue(songs, 0)
+                                                else onPlayTrack(songs.first())
+                                            }
                                         }
                                     },
                                 )
@@ -1329,17 +1336,29 @@ fun SearchScreen(
                                     },
                                     onPlay = {
                                         recordHistory(trimmed)
-                                        val songs = if (scopeTab == 0) {
-                                            val want = album.trackIds.toHashSet()
-                                            val byId = library.tracks.filter { it.id in want }.associateBy { it.id }
-                                            album.trackIds.mapNotNull { byId[it] }
-                                        } else {
-                                            onlineTracks.filter { it.album == album.title }
-                                        }
-                                        if (songs.isNotEmpty()) {
-                                            app?.haptics?.mediumClick()
-                                            if (app != null) app.playbackController.playQueue(songs, 0)
-                                            else onPlayTrack(songs.first())
+                                        val fromOnline = scopeTab == 1
+                                        searchScope.launch {
+                                            val songs = when {
+                                                fromOnline -> onlineTracks.filter { it.album == album.title }
+                                                app != null -> withContext(Dispatchers.IO) {
+                                                    val indexed = if (app.switchingRepository.isSandboxMode()) null else {
+                                                        app.networkRepository.tracksForAlbum(album.id)?.ifEmpty {
+                                                            app.networkRepository.tracksForAlbum(album.title).orEmpty()
+                                                        }
+                                                    }
+                                                    indexed?.takeIf { it.isNotEmpty() }
+                                                        ?: album.trackIds.mapNotNull(app.repository::getTrack)
+                                                }
+                                                else -> {
+                                                    val byId = library.tracks.associateBy { it.id }
+                                                    album.trackIds.mapNotNull(byId::get)
+                                                }
+                                            }
+                                            if (songs.isNotEmpty()) {
+                                                app?.haptics?.mediumClick()
+                                                if (app != null) app.playbackController.playQueue(songs, 0)
+                                                else onPlayTrack(songs.first())
+                                            }
                                         }
                                     },
                                 )

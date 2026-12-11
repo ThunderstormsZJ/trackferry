@@ -101,6 +101,7 @@ class LiveEventClient(
     val state: StateFlow<LiveSnapshot> = _state.asStateFlow()
 
     private var streamJob: Job? = null
+    internal var onUpdate: ((String, String) -> Unit)? = null
 
     fun ensureRunning() {
         if (streamJob?.isActive == true) return
@@ -115,7 +116,7 @@ class LiveEventClient(
                 val (baseUrl, token) = conn
                 runCatching {
                     val reqBuilder = Request.Builder()
-                        .url("${baseUrl.trimEnd('/')}/api/live")
+                        .url("${baseUrl.trimEnd('/')}/api/client/v1/live?${NativeUpdates.TARGET}")
                         .header("Accept", "text/event-stream")
                     if (token.isNotBlank()) {
                         reqBuilder.header("Authorization", "Bearer $token")
@@ -136,7 +137,8 @@ class LiveEventClient(
                                 }
                                 line.isBlank() -> {
                                     if (dataBuf.isNotEmpty()) {
-                                        handleEvent(eventName, dataBuf.toString())
+                                        if (eventName == "update") onUpdate?.invoke(token, dataBuf.toString())
+                                        else handleEvent(eventName, dataBuf.toString())
                                         dataBuf.setLength(0)
                                     }
                                     eventName = ""

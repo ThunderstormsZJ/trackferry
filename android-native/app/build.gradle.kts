@@ -9,18 +9,29 @@ val release: String = rootProject.file("../VERSION").readText().trim()
 val parts = release.split('.').map { it.toInt() }
 require(parts.size == 3 && parts.all { it in 0..99 }) { "VERSION must read like 1.6.0" }
 val base = parts[0] * 10_000 + parts[1] * 100 + parts[2]
+val keyFile = rootProject.file("../.private/trackferry-app.properties")
+val key = Properties().apply { if (keyFile.isFile) keyFile.inputStream().use(::load) }
 
 android {
     namespace = "com.trackferry.nativeapp"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.trackferry.nativeapp"
+        applicationId = "com.trackferry.app"
         minSdk = 26
         targetSdk = 36
         versionCode = base * 10
         versionName = release
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (keyFile.isFile) create("release") {
+            storeFile = keyFile.parentFile.resolve(key.getProperty("storeFile"))
+            storePassword = key.getProperty("storePassword")
+            keyAlias = key.getProperty("keyAlias")
+            keyPassword = key.getProperty("keyPassword")
+        }
     }
 
     buildTypes {
@@ -30,7 +41,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            // x86_64 只给模拟器用，正式包只带真机的两种芯片
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -48,9 +61,21 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        // 原生库在 APK 里压缩存放，安装时再解出来，换更小的下载包
+        jniLibs { useLegacyPackaging = true }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.systemProperty("trackferry.test.jvm", "true")
+            providers.gradleProperty("trackferryNativeTestLibrary").orNull?.let { path ->
+                it.systemProperty("trackferry.test.nativeLibrary", path)
+            }
+            it.systemProperty("trackferry.policy.fixtures", rootProject.file("../native-core/testdata/policy_cases.json").absolutePath)
+        }
     }
 }
 

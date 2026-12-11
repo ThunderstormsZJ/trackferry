@@ -4,7 +4,9 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.toArgb
 
 /**
  * Android 13+（API 33+）原生 AGSL 液态柔光玻璃光学折射引擎：
@@ -24,6 +26,7 @@ internal object LiquidGlassRefraction {
         uniform float maxDisp;
         uniform float isDark;
         uniform float tintAlpha;
+        layout(color) uniform half4 surfaceColor;
 
         float sdRoundBox(float2 p, float2 b, float r) {
             float2 q = abs(p) - b + float2(r);
@@ -66,7 +69,8 @@ internal object LiquidGlassRefraction {
             half4 sR = content.eval(uvR);
             half4 sG = content.eval(uvG);
             half4 sB = content.eval(uvB);
-            float3 rgb = float3(sR.r, sG.g, sB.b);
+            float3 rgb = float3(sR.r, sG.g, sB.b)
+                + surfaceColor.rgb * (1.0 - float3(sR.a, sG.a, sB.a));
 
             // 1.48x 晶体色彩饱和度增强，透出鲜活通透色彩
             float lum = dot(rgb, float3(0.2126, 0.7152, 0.0722));
@@ -76,15 +80,8 @@ internal object LiquidGlassRefraction {
             float yNorm = clamp(fragCoord.y / max(resolution.y, 1.0), 0.0, 1.0);
             float topGlow = pow(max(0.0, 1.0 - yNorm * 2.2), 2.0);
 
-            if (isDark > 0.5) {
-                float3 baseTint = float3(0.055, 0.088, 0.105);
-                rgb = mix(rgb, baseTint, tintAlpha);
-                rgb += float3(1.0) * (topGlow * 0.09);
-            } else {
-                float3 baseTint = float3(0.97, 0.99, 1.0);
-                rgb = mix(rgb, baseTint, tintAlpha);
-                rgb += float3(1.0) * (topGlow * 0.18);
-            }
+            rgb = mix(rgb, surfaceColor.rgb, tintAlpha);
+            rgb += float3(1.0) * (topGlow * ((isDark > 0.5) ? 0.09 : 0.18));
 
             // 费涅尔柔和内折射高光（左上/右下对角自然渐变，无锯齿无死白边）
             float edgeGlow = pow(e, 3.2);
@@ -104,6 +101,7 @@ internal object LiquidGlassRefraction {
         cornerRadiusPx: Float,
         isDark: Boolean,
         tintAlpha: Float,
+        surfaceColor: Color,
     ): androidx.compose.ui.graphics.RenderEffect? {
         if (widthPx < 4f || heightPx < 4f) return null
         return runCatching {
@@ -116,6 +114,7 @@ internal object LiquidGlassRefraction {
             shader.setFloatUniform("maxDisp", maxDisp)
             shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
             shader.setFloatUniform("tintAlpha", tintAlpha.coerceIn(0f, 0.85f))
+            shader.setColorUniform("surfaceColor", surfaceColor.toArgb())
             RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         }.getOrNull()
     }

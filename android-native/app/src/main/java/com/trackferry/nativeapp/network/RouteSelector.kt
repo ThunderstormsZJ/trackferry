@@ -1,10 +1,12 @@
 package com.trackferry.nativeapp.network
 
+import com.trackferry.nativeapp.core.TfCoreBridge
 import com.trackferry.nativeapp.model.QualityTier
 import com.trackferry.nativeapp.model.RouteKind
 import com.trackferry.nativeapp.model.RouteStatus
 import com.trackferry.nativeapp.model.ServerConfig
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 data class PingResult(
     val reachable: Boolean,
@@ -12,6 +14,7 @@ data class PingResult(
     val version: String = "",
     val protocolVersion: String = "1",
     val latencyMs: Int = 0,
+    val minClientProtocol: Int = 1,
 )
 
 fun interface PingProbe {
@@ -39,13 +42,21 @@ class RouteSelector(
                 activeUrl = "sandbox://local",
                 latencyMs = 8,
                 serverId = config.serverId,
-            ) to config.lanQuality
+            ) to routeQuality(config, "lan", config.lanQuality)
         }
 
-        // 没有公网地址时，内网地址就是唯一的路：移动网络下也要试（可能挂着 VPN），并且多等一会儿
         val lanIsOnlyRoute = config.wanUrl.isBlank()
-        if ((isOnWifi || lanIsOnlyRoute) && config.lanUrl.isNotBlank()) {
-            val timeoutMs = if (lanIsOnlyRoute) wanProbeTimeoutMs else lanProbeTimeoutMs
+        val plan = TfCoreBridge.clientPolicy("route") {
+            put("platform", "android")
+            put("lan", config.lanUrl.isNotBlank())
+            put("wan", config.wanUrl.isNotBlank())
+            put("local_network", isOnWifi)
+        } as? JSONObject
+        val tryLan = plan?.optBoolean("lan") ?: (!TfCoreBridge.isNativeAvailable && (isOnWifi || lanIsOnlyRoute) && config.lanUrl.isNotBlank())
+        val tryWan = plan?.optBoolean("wan") ?: (!TfCoreBridge.isNativeAvailable && config.wanUrl.isNotBlank())
+        if (tryLan) {
+            val useWanTimeout = plan?.getBoolean("lan_uses_wan_timeout") ?: lanIsOnlyRoute
+            val timeoutMs = if (useWanTimeout) wanProbeTimeoutMs else lanProbeTimeoutMs
             val lan = withTimeoutOrNull(timeoutMs + 50L) {
                 probe.ping(config.lanUrl.trimEnd('/'), timeoutMs)
             }
@@ -56,11 +67,12 @@ class RouteSelector(
                     latencyMs = lan.latencyMs.coerceAtLeast(1),
                     serverId = lan.serverId.ifBlank { config.serverId },
                     bannerMessage = "已切回局域网直连（${lan.latencyMs}ms）· 自动原音无损",
-                ) to config.lanQuality
+                    minClientProtocol = lan.minClientProtocol,
+            ) to routeQuality(config, "lan", config.lanQuality)
             }
         }
 
-        if (config.wanUrl.isNotBlank()) {
+        if (tryWan) {
             val wan = withTimeoutOrNull(wanProbeTimeoutMs + 100L) {
                 probe.ping(config.wanUrl.trimEnd('/'), wanProbeTimeoutMs)
             }
@@ -71,7 +83,8 @@ class RouteSelector(
                     latencyMs = wan.latencyMs.coerceAtLeast(1),
                     serverId = wan.serverId.ifBlank { config.serverId },
                     bannerMessage = "已切至公网反代（${wan.latencyMs}ms）· 已按链路自动选档",
-                ) to config.wanQuality
+                    minClientProtocol = wan.minClientProtocol,
+                ) to routeQuality(config, "wan", config.wanQuality)
             }
         }
 
@@ -81,12 +94,23 @@ class RouteSelector(
             latencyMs = 0,
             serverId = config.serverId,
             bannerMessage = "当前离线，仅可播放本地缓存曲目",
-        ) to QualityTier.Standard192
+        ) to routeQuality(config, "offline", QualityTier.Standard192)
+    }
+
+    private fun routeQuality(config: ServerConfig, route: String, fallback: QualityTier): QualityTier {
+        val value = TfCoreBridge.clientPolicy("quality") {
+            put("weak", false)
+            put("route", route)
+            put("lan", config.lanQuality.key)
+            put("wan", config.wanQuality.key)
+        } as? String
+        return QualityTier.entries.firstOrNull { it.key == value } ?: fallback
     }
 
     private fun matchesServerId(expected: String, actual: String): Boolean {
-        if (actual.isBlank()) return false
-        if (expected.isBlank()) return true
-        return expected == actual
+        return TfCoreBridge.clientPolicy("identity") {
+            put("expected", expected)
+            put("actual", actual)
+        } as? Boolean ?: (!TfCoreBridge.isNativeAvailable && actual.isNotBlank() && (expected.isBlank() || expected == actual))
     }
 }

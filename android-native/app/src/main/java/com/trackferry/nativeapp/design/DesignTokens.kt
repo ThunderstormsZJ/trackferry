@@ -244,6 +244,25 @@ object DesignTokens {
         val trackRowMinHeightDp = 66.dp
         val trackCoverSizeDp = 48.dp
         val trackCoverRadiusDp = 8.dp
+        val hairlineDp = 1.dp
+        val space2xsDp = 2.dp
+        val spaceXsDp = 4.dp
+        val spaceSmDp = 6.dp
+        val spaceMdDp = 8.dp
+        val spaceLgDp = 10.dp
+        val spaceXlDp = 12.dp
+        val space2xlDp = 14.dp
+        val space3xlDp = 16.dp
+        val space4xlDp = 22.dp
+        val space5xlDp = 26.dp
+        val space6xlDp = 28.dp
+        val space7xlDp = 30.dp
+        val updateGateMaxWidthDp = 420.dp
+        val updateGateRingDp = 148.dp
+        val updateGateRingInnerDp = 108.dp
+        val updateGateFishDp = 72.dp
+        val updateBadgeDp = 56.dp
+        val updateBadgeFishDp = 38.dp
     }
 
     object Glass {
@@ -298,5 +317,11 @@ object DesignTokens {
         val microLineHeight = 16.sp
         val dockLabel = 11.sp
         val dockLabelLineHeight = 14.sp
+        val updateHero = 28.sp
+        val updateHeroLineHeight = 34.sp
+        val versionNumber = 20.sp
+        val versionNumberLineHeight = 26.sp
+        val tag = 10.sp
+        val tagLineHeight = 12.sp
     }
 }
